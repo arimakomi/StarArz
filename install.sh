@@ -162,16 +162,17 @@ download_persian_fonts() {
 configure_env() {
   mkdir -p "${BOT_DIR}"
   local current_token=""
-  local current_miniapp="https://your-domain.com/?mode=miniapp"
+  local current_miniapp=""
 
   if [[ -f "${ENV_FILE}" ]]; then
     current_token="$(grep -E '^TELEGRAM_BOT_TOKEN=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
-    current_miniapp="$(grep -E '^MINI_APP_URL=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || echo "${current_miniapp}")"
+    current_miniapp="$(grep -E '^MINI_APP_URL=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
   fi
 
   echo ""
   echo -e "${BOLD}${CYAN}--- StarArz Configuration ---${NC}"
-  read -rsp "Enter Telegram Bot Token from @BotFather (hidden; leave empty to keep existing): " input_token
+  echo -e "${DIM}Bot @username is detected automatically from your Telegram Bot Token.${NC}"
+  read -rsp "Enter Telegram Bot Token from @BotFather (hidden; Enter to keep existing): " input_token
   echo ""
   if [[ -n "${input_token}" ]]; then
     current_token="${input_token}"
@@ -181,8 +182,11 @@ configure_env() {
     log_warn "No TELEGRAM_BOT_TOKEN set yet. You can set it later via 'stararz' -> Option 2."
   fi
 
-  read -rp "Enter Telegram Mini App URL [${current_miniapp}]: " input_miniapp
-  if [[ -n "${input_miniapp}" ]]; then
+  echo -e "${DIM}Telegram Mini App is OPTIONAL. Press Enter to skip (or type 'off' to disable).${NC}"
+  read -rp "Enter Mini App HTTPS URL [${current_miniapp:-optional/disabled}]: " input_miniapp
+  if [[ "${input_miniapp,,}" == "off" || "${input_miniapp,,}" == "none" ]]; then
+    current_miniapp=""
+  elif [[ -n "${input_miniapp}" ]]; then
     current_miniapp="${input_miniapp}"
   fi
 

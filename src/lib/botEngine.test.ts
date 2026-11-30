@@ -85,20 +85,30 @@ test('convertCurrencyAmount accurately converts between fiat and Toman', () => {
   assert.equal(toPersianDigits('2026'), '۲۰۲۶');
 });
 
-test('pythonGenerator embeds custom poster dimensions, Pillow shaping, and Telegram WebAppInfo', () => {
+test('pythonGenerator embeds custom poster dimensions, HAS_RAQM Persian RTL fix, auto get_me handle, and optional Mini App', () => {
   const customPoster = { ...DEFAULT_POSTER_CONFIG, width: 1080, height: 1350, channelHandle: '@TestArzBot' };
   const posterPy = generatePosterPythonScript(customPoster);
   assert.ok(posterPy.includes('DEFAULT_WIDTH = 1080'));
   assert.ok(posterPy.includes('DEFAULT_HEIGHT = 1350'));
-  assert.ok(posterPy.includes('arabic_reshaper'));
+  assert.ok(posterPy.includes('HAS_RAQM = bool(features.check("raqm"))'));
+  assert.ok(posterPy.includes('direction="rtl"'));
   assert.ok(posterPy.includes('from PIL import Image'));
-  assert.ok(posterPy.includes('@TestArzBot'));
 
   const botPy = generateTelegramBotPythonScript(customPoster, DEFAULT_GROUP_SETTINGS, INITIAL_CURRENCIES);
-  assert.ok(botPy.includes('WebAppInfo'));
+  assert.ok(botPy.includes('await app.bot.get_me()'));
+  assert.ok(botPy.includes('MINI_APP_ENABLED'));
+  assert.ok(botPy.includes('media_write_timeout(60.0)'));
   assert.ok(botPy.includes('CopyTextButton'));
-  assert.ok(botPy.includes('MenuButtonWebApp'));
   assert.ok(botPy.includes('GROUP_COOLDOWN_SECONDS = 10'));
+});
+
+test('expanded 33-currency catalog detects regional currencies, coins, and cryptos in Persian group text', () => {
+  assert.ok(INITIAL_CURRENCIES.length >= 30);
+  assert.equal(detectCurrencyFromMessage('قیمت دینار عراق الان چنده؟', INITIAL_CURRENCIES)?.currency.code, 'IQD');
+  assert.equal(detectCurrencyFromMessage('ریال عمان', INITIAL_CURRENCIES)?.currency.code, 'OMR');
+  assert.equal(detectCurrencyFromMessage('نیم سکه امروز', INITIAL_CURRENCIES)?.currency.code, 'COIN_HALF');
+  assert.equal(detectCurrencyFromMessage('تون کوین چقدره', INITIAL_CURRENCIES)?.currency.code, 'TON');
+  assert.equal(detectCurrencyFromMessage('درام ارمنستان', INITIAL_CURRENCIES)?.currency.code, 'AMD');
 });
 
 test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu, and secure .env', () => {
@@ -112,6 +122,7 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(installer.includes('Vazirmatn-Bold.ttf'));
   assert.ok(installer.includes('show_menu'));
   assert.ok(installer.includes('Acquire::Check-Date=false'));
+  assert.ok(installer.includes('Telegram Mini App is OPTIONAL'));
 
   const readme = generateReadmeMarkdown(DEFAULT_POSTER_CONFIG);
   assert.ok(readme.includes('StarArz'));

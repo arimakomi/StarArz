@@ -1,13 +1,17 @@
 import { CurrencyRate, GroupBotSettings, PosterConfig } from './currencyData';
 
+export const STARARZ_REPO_URL = 'https://github.com/arimakomi/StarArz';
+export const STARARZ_QUICK_INSTALL_CMD =
+  'bash <(curl -Ls https://raw.githubusercontent.com/arimakomi/StarArz/main/install.sh)';
+
 export function generatePosterPythonScript(config: PosterConfig): string {
   const safeHandle = config.channelHandle.replace(/["'\\]/g, '');
   const safeTitle = config.botTitle.replace(/["'\\]/g, '');
   const safeFont = config.fontFamilyName.replace(/["'\\]/g, '') || 'Vazirmatn-Bold.ttf';
 
   return `"""
-poster_generator.py — رندر پوستر قیمت لحظه‌ای ارز با Pillow (PIL) و فونت فارسی
-پشتیبانی کامل از حروف‌چینی راست‌به‌چپ فارسی (arabic-reshaper + python-bidi) و ابعاد دلخواه پوستر پایه.
+poster_generator.py — رندر پوستر قیمت لحظه‌ای ارز با Pillow (PIL) و فونت فارسی راست‌چین
+تشخیص هوشمند libraqm/HarfBuzz برای جلوگیری از معکوس شدن حروف فارسی + خروجی بهینه JPEG برای ارسال سریع در تلگرام.
 """
 
 from __future__ import annotations
@@ -20,13 +24,14 @@ from typing import Optional, Tuple
 import arabic_reshaper
 import jdatetime
 from bidi.algorithm import get_display
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, features
 
 PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+HAS_RAQM = bool(features.check("raqm"))
 
 DEFAULT_WIDTH = ${config.width}
 DEFAULT_HEIGHT = ${config.height}
-CHANNEL_HANDLE = "${safeHandle}"
+DEFAULT_CHANNEL_HANDLE = "${safeHandle}"
 POSTER_HEADER_TITLE = "${safeTitle}"
 DEFAULT_FONT_BOLD = "fonts/${safeFont}"
 DEFAULT_FONT_REGULAR = "fonts/Vazirmatn-Regular.ttf"
@@ -55,48 +60,62 @@ def format_toman(amount: int) -> str:
     return to_persian_digits(f"{int(round(amount)):,}")
 
 
-def shape_persian(text: str) -> str:
-    """اتصال صحیح حروف فارسی و اعمال الگوریتم BiDi برای رندر بی‌نقص در Pillow."""
-    reshaped = arabic_reshaper.reshape(text)
-    return get_display(reshaped)
+def draw_persian_text(
+    draw: ImageDraw.ImageDraw,
+    xy: Tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    fill: Tuple[int, int, int, int] | str,
+    anchor: str = "ra",
+) -> None:
+    """در حضور libraqm متن یونیکد با direction="rtl" رندر می‌شود تا حروف دوباره معکوس نشوند."""
+    if HAS_RAQM:
+        draw.text(xy, text, font=font, fill=fill, anchor=anchor, direction="rtl", language="fa")
+    else:
+        reshaped = get_display(arabic_reshaper.reshape(text))
+        draw.text(xy, reshaped, font=font, fill=fill, anchor=anchor)
+
+
+def hex_to_rgba(hex_color: str, alpha: int = 255) -> Tuple[int, int, int, int]:
+    cleaned = hex_color.lstrip("#")
+    if len(cleaned) == 6:
+        return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16), alpha)
+    return (52, 211, 153, alpha)
 
 
 def load_font(font_path: str | Path, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     path = Path(font_path)
     if path.exists():
         return ImageFont.truetype(str(path), size=size)
-    # Fallback برای سیستم‌هایی که فونت وزیرمتن در مسیر دیگری نصب است
     for candidate in [
-        "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        Path(__file__).resolve().parent / "fonts" / Path(font_path).name,
+        Path("/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]:
-        if Path(candidate).exists():
-            return ImageFont.truetype(candidate, size=size)
+        if candidate.exists():
+            return ImageFont.truetype(str(candidate), size=size)
     return ImageFont.load_default()
 
 
 def prepare_base_poster(
     base_image_path: Optional[str | Path],
     size: Tuple[int, int] = (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+    accent_hex: str = "#34D399",
 ) -> Image.Image:
-    """بارگذاری پوستر پایه و تنظیم دقیق ابعاد بدون کشیدگی تصویر."""
     width, height = size
     if base_image_path and Path(base_image_path).exists():
         raw = Image.open(base_image_path).convert("RGBA")
         canvas = ImageOps.fit(raw, (width, height), method=Image.Resampling.LANCZOS)
-        # کمی تیره‌سازی کنترل‌شده برای تضمین کنتراست بالای متن روی پوستر پایه
-        enhancer = ImageEnhance.Brightness(canvas)
-        canvas = enhancer.enhance(0.84)
-    else:
-        # پس‌زمینه معماری پیش‌فرض در صورت نبود فایل پایه
-        canvas = Image.new("RGBA", (width, height), (12, 18, 28, 255))
-        draw = ImageDraw.Draw(canvas)
-        for y in range(height):
-            ratio = y / max(height - 1, 1)
-            r = int(10 + 14 * ratio)
-            g = int(17 + 22 * ratio)
-            b = int(28 + 26 * ratio)
-            draw.line([(0, y), (width, y)], fill=(r, g, b, 255))
+        return ImageEnhance.Brightness(canvas).enhance(0.82)
+    canvas = Image.new("RGBA", (width, height), (10, 15, 26, 255))
+    draw = ImageDraw.Draw(canvas)
+    ar, ag, ab, _ = hex_to_rgba(accent_hex, 255)
+    for y in range(height):
+        ratio = y / max(height - 1, 1)
+        r = int(10 + 10 * ratio + (ar * 0.04) * (1 - ratio))
+        g = int(16 + 14 * ratio + (ag * 0.05) * (1 - ratio))
+        b = int(28 + 18 * ratio + (ab * 0.05) * (1 - ratio))
+        draw.line([(0, y), (width, y)], fill=(min(r, 255), min(g, 255), min(b, 255), 255))
     return canvas
 
 
@@ -107,193 +126,104 @@ def render_currency_poster(
     size: Tuple[int, int] = (DEFAULT_WIDTH, DEFAULT_HEIGHT),
     font_bold_path: str | Path = DEFAULT_FONT_BOLD,
     font_regular_path: str | Path = DEFAULT_FONT_REGULAR,
+    channel_handle: str = DEFAULT_CHANNEL_HANDLE,
+    image_format: str = "JPEG",
 ) -> bytes:
-    """
-    پوستر پایه را با ابعاد مشخص دریافت کرده، قیمت لحظه‌ای ارز را با فونت فارسی روی آن
-    رندر می‌کند و خروجی PNG را هم به صورت bytes (آماده ارسال مستقیم به تلگرام) برمی‌گرداند.
-    """
     width, height = size
     scale = min(width / 1200.0, height / 675.0)
-    pad_x = int(width * 0.065)
-    pad_y = int(height * 0.08)
+    pad_x = int(width * 0.068)
+    pad_y = int(height * 0.082)
 
-    img = prepare_base_poster(base_image_path, size=size)
+    img = prepare_base_poster(base_image_path, size=size, accent_hex=data.accent_hex)
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
+    accent_rgba = hex_to_rgba(data.accent_hex, 255)
 
-    # لایه اسکریم ملایم و کادر مویی (Hairline Frame)
-    draw.rectangle([(0, 0), (width, height)], fill=(6, 10, 18, 92))
+    draw.rectangle([(0, 0), (width, height)], fill=(6, 10, 18, 96))
+    inset = int(24 * scale)
     draw.rounded_rectangle(
-        [(int(24 * scale), int(24 * scale)), (width - int(24 * scale), height - int(24 * scale))],
+        [(inset, inset), (width - inset, height - inset)],
         radius=int(24 * scale),
-        outline=(255, 255, 255, 42),
+        outline=(255, 255, 255, 44),
         width=max(1, int(2 * scale)),
     )
+    draw.line([(width - pad_x, inset), (width - pad_x - int(150 * scale), inset)], fill=accent_rgba, width=max(2, int(4 * scale)))
 
     font_kicker = load_font(font_regular_path, max(18, int(24 * scale)))
-    font_title = load_font(font_bold_path, max(32, int(54 * scale)))
-    font_code = load_font(font_bold_path, max(20, int(28 * scale)))
-    font_price = load_font(font_bold_path, max(54, int(112 * scale)))
+    font_title = load_font(font_bold_path, max(34, int(56 * scale)))
+    font_code = load_font(font_bold_path, max(20, int(26 * scale)))
     font_unit = load_font(font_regular_path, max(22, int(34 * scale)))
-    font_meta = load_font(font_regular_path, max(18, int(25 * scale)))
-    font_meta_bold = load_font(font_bold_path, max(20, int(29 * scale)))
+    font_meta = load_font(font_regular_path, max(18, int(24 * scale)))
+    font_meta_bold = load_font(font_bold_path, max(20, int(28 * scale)))
 
-    # هدر بالا (راست: عنوان مرجع، چپ: نماد انگلیسی)
-    draw.text(
-        (width - pad_x, pad_y),
-        shape_persian(POSTER_HEADER_TITLE),
-        font=font_kicker,
-        fill=(203, 213, 225, 230),
-        anchor="ra",
-    )
-    draw.text(
-        (pad_x, pad_y),
-        f"{data.code}  /  {data.name_en}",
-        font=font_code,
-        fill=(148, 163, 184, 235),
-        anchor="la",
-    )
+    price_text = format_toman(data.price_toman)
+    base_price_size = 78 if len(price_text) >= 11 else (94 if len(price_text) >= 9 else 116)
+    font_price = load_font(font_bold_path, max(46, int(base_price_size * scale)))
 
-    # نام فارسی ارز
-    title_y = int(height * 0.21)
-    draw.text(
-        (width - pad_x, title_y),
-        shape_persian(data.name_fa),
-        font=font_title,
-        fill=(248, 250, 252, 255),
-        anchor="ra",
-    )
+    draw_persian_text(draw, (width - pad_x, pad_y), POSTER_HEADER_TITLE, font=font_kicker, fill=(203, 213, 225, 232), anchor="ra")
+    draw.text((pad_x, pad_y + int(2 * scale)), f"{data.code}  /  {data.name_en}", font=font_code, fill=(148, 163, 184, 235), anchor="la")
 
-    # درصد تغییر ۲۴ ساعته با رنگ معنایی
+    title_y = int(height * 0.20)
+    draw_persian_text(draw, (width - pad_x, title_y), data.name_fa, font=font_title, fill=(248, 250, 252, 255), anchor="ra")
+
     is_up = data.change_percent >= 0
     change_color = (52, 211, 153, 255) if is_up else (248, 113, 113, 255)
-    arrow = "▲" if is_up else "▼"
+    tri_x, tri_cy, tri_s = pad_x, title_y + int(30 * scale), int(9 * scale)
+    if is_up:
+        draw.polygon([(tri_x, tri_cy + tri_s), (tri_x + tri_s * 2, tri_cy + tri_s), (tri_x + tri_s, tri_cy - tri_s)], fill=change_color)
+    else:
+        draw.polygon([(tri_x, tri_cy - tri_s), (tri_x + tri_s * 2, tri_cy - tri_s), (tri_x + tri_s, tri_cy + tri_s)], fill=change_color)
+
     sign = "+" if data.change_percent > 0 else ("-" if data.change_percent < 0 else "")
-    change_str = f"{arrow} {sign}{to_persian_digits(f'{abs(data.change_percent):.2f}')}٪"
-    draw.text(
-        (pad_x, title_y + int(10 * scale)),
-        shape_persian(change_str),
-        font=font_meta_bold,
-        fill=change_color,
-        anchor="la",
-    )
+    draw.text((tri_x + int(28 * scale), title_y + int(14 * scale)), f"{sign}{to_persian_digits(f'{abs(data.change_percent):.2f}')}%", font=font_meta_bold, fill=change_color, anchor="la")
 
-    # قیمت اصلی (با سایه نرم برای خوانایی حداکثری)
     price_y = int(height * 0.48)
-    price_text = format_toman(data.price_toman)
-    draw.text(
-        (width - pad_x + 3, price_y + 4),
-        price_text,
-        font=font_price,
-        fill=(0, 0, 0, 145),
-        anchor="rm",
-    )
-    draw.text(
-        (width - pad_x, price_y),
-        price_text,
-        font=font_price,
-        fill=(255, 255, 255, 255),
-        anchor="rm",
-    )
-    draw.text(
-        (width - pad_x, price_y + int(72 * scale)),
-        shape_persian(data.unit_label_fa),
-        font=font_unit,
-        fill=data.accent_hex,
-        anchor="ra",
-    )
+    draw.text((width - pad_x + int(3 * scale), price_y + int(4 * scale)), price_text, font=font_price, fill=(0, 0, 0, 150), anchor="rm")
+    draw.text((width - pad_x, price_y), price_text, font=font_price, fill=(255, 255, 255, 255), anchor="rm")
+    draw_persian_text(draw, (width - pad_x, price_y + int(base_price_size * 0.58 * scale)), data.unit_label_fa, font=font_unit, fill=accent_rgba, anchor="ra")
 
-    # خط جداکننده افقی
-    divider_y = int(height * 0.74)
-    draw.line(
-        [(pad_x, divider_y), (width - pad_x, divider_y)],
-        fill=(255, 255, 255, 38),
-        width=max(1, int(1.5 * scale)),
-    )
+    divider_y = int(height * 0.73)
+    draw.line([(pad_x, divider_y), (width - pad_x, divider_y)], fill=(255, 255, 255, 42), width=max(1, int(1.5 * scale)))
 
-    # ردیف آمار خرید، فروش و کف/سقف روزانه
-    stats_y = int(height * 0.79)
+    stats_y = int(height * 0.775)
     ${
       config.showBuySell
-        ? `draw.text(
-        (width - pad_x, stats_y),
-        shape_persian(f"خرید: {format_toman(data.buy_toman)}   |   فروش: {format_toman(data.sell_toman)}"),
-        font=font_meta,
-        fill=(226, 232, 240, 240),
-        anchor="ra",
-    )`
+        ? `draw_persian_text(draw, (width - pad_x, stats_y), f"خرید: {format_toman(data.buy_toman)}   |   فروش: {format_toman(data.sell_toman)}", font=font_meta, fill=(226, 232, 240, 245), anchor="ra")`
         : `# نمایش خرید/فروش غیرفعال است`
     }
     ${
       config.showHighLow
-        ? `draw.text(
-        (pad_x, stats_y),
-        shape_persian(f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}"),
-        font=font_meta,
-        fill=(148, 163, 184, 235),
-        anchor="la",
-    )`
+        ? `draw_persian_text(draw, (pad_x, stats_y), f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}", font=font_meta, fill=(148, 163, 184, 238), anchor="la")`
         : `# نمایش بازه روزانه غیرفعال است`
     }
 
-    # فوتر: تاریخ شمسی لحظه‌ای و آیدی کانال/بات
     footer_y = height - pad_y
     now_jalali = jdatetime.datetime.now()
-    jalali_stamp = to_persian_digits(now_jalali.strftime("%Y/%m/%d — %H:%M"))
+    jalali_stamp = to_persian_digits(now_jalali.strftime("%Y/%m/%d  ·  ساعت %H:%M"))
     ${
       config.showJalaliTime
-        ? `draw.text(
-        (width - pad_x, footer_y),
-        shape_persian(f"بروزرسانی: {jalali_stamp}"),
-        font=font_meta,
-        fill=(148, 163, 184, 225),
-        anchor="rd",
-    )`
+        ? `draw_persian_text(draw, (width - pad_x, footer_y), f"بروزرسانی: {jalali_stamp}", font=font_meta, fill=(148, 163, 184, 228), anchor="rd")`
         : `# نمایش تاریخ شمسی غیرفعال است`
     }
     ${
       config.showBrandWatermark
-        ? `draw.text(
-        (pad_x, footer_y),
-        CHANNEL_HANDLE,
-        font=font_meta_bold,
-        fill=data.accent_hex,
-        anchor="ld",
-    )`
+        ? `draw.text((pad_x, footer_y), channel_handle, font=font_meta_bold, fill=accent_rgba, anchor="ld")`
         : `# واترمارک برند غیرفعال است`
     }
 
     final_img = Image.alpha_composite(img, overlay).convert("RGB")
     buffer = io.BytesIO()
-    final_img.save(buffer, format="PNG", optimize=True)
-    png_bytes = buffer.getvalue()
+    out_fmt = "PNG" if (output_path and str(output_path).lower().endswith(".png")) else image_format.upper()
+    if out_fmt == "JPEG":
+        final_img.save(buffer, format="JPEG", quality=92, optimize=True, progressive=True)
+    else:
+        final_img.save(buffer, format="PNG", optimize=True)
+    img_bytes = buffer.getvalue()
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(output_path).write_bytes(png_bytes)
-
-    return png_bytes
-
-
-if __name__ == "__main__":
-    sample = CurrencyPosterData(
-        code="USD",
-        name_fa="دلار آمریکا",
-        name_en="US Dollar",
-        price_toman=82450,
-        buy_toman=82100,
-        sell_toman=82650,
-        change_percent=1.24,
-        high_24h=82800,
-        low_24h=81350,
-    )
-    render_currency_poster(
-        sample,
-        base_image_path="assets/base_poster_usd.jpg",
-        output_path="output/usd_poster.png",
-        size=(DEFAULT_WIDTH, DEFAULT_HEIGHT),
-    )
-    print("پوستر با موفقیت در output/usd_poster.png ذخیره شد.")
+        Path(output_path).write_bytes(img_bytes)
+    return img_bytes
 `;
 }
 
@@ -302,7 +232,6 @@ export function generateTelegramBotPythonScript(
   groupSettings: GroupBotSettings,
   currencies: CurrencyRate[],
 ): string {
-  const safeHandle = config.channelHandle.replace(/["'\\]/g, '');
   const keywordLines = currencies
     .map((c) => {
       const kws = [...c.keywords, ...(groupSettings.customKeywords[c.code] ?? [])]
@@ -312,13 +241,15 @@ export function generateTelegramBotPythonScript(
     })
     .join('\n');
 
+  const marketLines = currencies
+    .map(
+      (c) =>
+        `    "${c.code}": CurrencyPosterData("${c.code}", "${c.nameFa}", "${c.nameEn}", ${c.priceToman}, ${c.buyToman}, ${c.sellToman}, ${c.changePercent}, ${c.high24h}, ${c.low24h}, unit_label_fa="${c.unitLabelFa}"),`,
+    )
+    .join('\n');
+
   return `"""
-bot.py — ربات تلگرام کامل قیمت ارز با پوستر اختصاصی، فعال در گروه‌ها و قابلیت‌های جدید تلگرام
-شامل:
-- Telegram Mini App (WebAppInfo + MenuButtonWebApp) برای اجرای المان تعاملی داخل تلگرام
-- CopyTextButton (Bot API 7.11+) برای کپی تک‌کلیکی قیمت
-- پاسخ خودکار در گروه‌ها با تشخیص هوشمند نام ارز در جملات فارسی + ضداسپم (Cooldown)
-- تولید آنی پوستر PNG با Pillow و ارسال بالای کپشن
+bot.py — ربات تلگرام StarArz با ${currencies.length} ارز و دارایی، تشخیص خودکار آیدی ربات از توکن، مینی‌اپ دلبخواهی و آپلود سریع
 """
 
 from __future__ import annotations
@@ -326,10 +257,13 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import os
 import time
-from typing import Dict, Optional
+from pathlib import Path
+from typing import Dict, List, Optional
 
+import httpx
 from dotenv import load_dotenv
 from telegram import (
     CopyTextButton,
@@ -341,6 +275,7 @@ from telegram import (
     Update,
     WebAppInfo,
 )
+from telegram.error import TelegramError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -353,51 +288,40 @@ from telegram.ext import (
 from poster_generator import CurrencyPosterData, format_toman, render_currency_poster
 
 load_dotenv()
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("stararz")
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-MINI_APP_URL = os.environ.get("MINI_APP_URL", "https://your-domain.com/?mode=miniapp")
+BASE_DIR = Path(__file__).resolve().parent
+BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+RAW_MINI_APP_URL = os.environ.get("MINI_APP_URL", "").strip()
+MINI_APP_ENABLED = ${groupSettings.includeMiniAppButton ? 'RAW_MINI_APP_URL.startswith("https://") and "your-domain.com" not in RAW_MINI_APP_URL' : 'False'}
 GROUP_COOLDOWN_SECONDS = ${groupSettings.cooldownSeconds}
 GROUP_REPLY_TO_MESSAGE = ${groupSettings.replyToMessage ? 'True' : 'False'}
-GROUP_SILENT_MODE = ${groupSettings.silentInGroups ? 'True' : 'False'}
-CHANNEL_HANDLE = "${safeHandle}"
+BOT_HANDLE = "@StarArzBot"  # به‌صورت خودکار هنگام اجرا از توکن (get_me) جایگزین می‌شود
 
-# نگاشت کلمات کلیدی برای تشخیص خودکار در گروه‌ها
-CURRENCY_KEYWORDS: Dict[str, list[str]] = {
+MARKET_DATA: Dict[str, CurrencyPosterData] = {
+${marketLines}
+}
+
+CURRENCY_KEYWORDS: Dict[str, List[str]] = {
 ${keywordLines}
 }
 
-# حافظه موقت کنترل اسپم گروه (chat_id, code) -> timestamp
 _group_last_sent: Dict[tuple[int, str], float] = {}
-
-# نمونه نرخ‌ها (در نسخه عملیاتی می‌توانید به API صرافی یا TGJU متصل کنید)
-MARKET_DATA: Dict[str, CurrencyPosterData] = {
-    "USD": CurrencyPosterData("USD", "دلار آمریکا", "US Dollar", 82450, 82100, 82650, 1.24, 82800, 81350, accent_hex="#34D399"),
-    "EUR": CurrencyPosterData("EUR", "یورو اروپا", "Euro", 89320, 88900, 89600, 0.86, 89750, 88400, accent_hex="#38BDF8"),
-    "GBP": CurrencyPosterData("GBP", "پوند انگلیس", "British Pound", 104650, 104100, 105050, -0.42, 105300, 104200, accent_hex="#38BDF8"),
-    "AED": CurrencyPosterData("AED", "درهم امارات", "UAE Dirham", 22480, 22350, 22580, 1.08, 22610, 22190, accent_hex="#34D399"),
-    "GOLD18": CurrencyPosterData("GOLD18", "طلای ۱۸ عیار", "18K Gold", 5842000, 5810000, 5865000, 1.92, 5870000, 5720000, unit_label_fa="تومان / گرم", accent_hex="#F59E0B"),
-    "COIN_EMAMI": CurrencyPosterData("COIN_EMAMI", "سکه امامی", "Emami Coin", 66950000, 66400000, 67300000, 2.15, 67400000, 65500000, accent_hex="#F59E0B"),
-    "USDT": CurrencyPosterData("USDT", "تتر (دلار دیجیتال)", "Tether USDT", 82980, 82750, 83150, 1.38, 83300, 81700, accent_hex="#2DD4BF"),
-}
 
 
 def normalize_fa(text: str) -> str:
-    return (
-        text.lower()
-        .replace("ي", "ی")
-        .replace("ك", "ک")
-        .replace("\\u200c", " ")
-        .strip()
-    )
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    return text.lower().translate(trans).replace("ي", "ی").replace("ك", "ک").replace("\\u200c", " ").strip()
 
 
 def detect_currency_code(text: str) -> Optional[str]:
     norm = normalize_fa(text)
     matches = []
     for code, keywords in CURRENCY_KEYWORDS.items():
-        for kw in keywords:
+        for kw in keywords + [code, MARKET_DATA[code].name_fa]:
             nkw = normalize_fa(kw)
-            if nkw and nkw in norm:
+            if len(nkw) >= 2 and (norm == nkw or f" {nkw} " in f" {norm} " or (len(nkw) >= 3 and nkw in norm)):
                 matches.append((len(nkw), code))
     if not matches:
         return None
@@ -405,168 +329,146 @@ def detect_currency_code(text: str) -> Optional[str]:
     return matches[0][1]
 
 
-def main_reply_keyboard() -> ReplyKeyboardMarkup:
-    """منوی اصلی پی‌وی شامل دکمه اجرای مینی‌اپ تعاملی تلگرام (WebApp)."""
-    return ReplyKeyboardMarkup(
-        [
-            [KeyboardButton("دلار آمریکا"), KeyboardButton("یورو اروپا")],
-            [KeyboardButton("درهم امارات"), KeyboardButton("طلای ۱۸ عیار")],
-            [
-                KeyboardButton(
-                    text="اجرای مینی‌اپ نرخ‌سنج و مبدل ارز",
-                    web_app=WebAppInfo(url=MINI_APP_URL),
-                )
-            ],
-        ],
-        resize_keyboard=True,
-    )
-
-
 def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -> InlineKeyboardMarkup:
-    """چیدمان دکمه‌های شیشه‌ای مدرن با CopyTextButton و WebAppInfo."""
     copy_payload = f"{data.name_fa}: {format_toman(data.price_toman)} {data.unit_label_fa}"
-    rows = [
-        [
-            InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"rate:{data.code}"),
-            InlineKeyboardButton(
-                "کپی قیمت",
-                copy_text=CopyTextButton(text=copy_payload),
-            ),
-        ],
-        [
-            InlineKeyboardButton(
-                f"باز کردن المان مبدل {data.name_fa} (Mini App)",
-                web_app=WebAppInfo(url=f"{MINI_APP_URL}&currency={data.code}"),
-            )
-        ],
-    ]
+    rows = [[
+        InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"rate:{data.code}"),
+        InlineKeyboardButton("کپی قیمت", copy_text=CopyTextButton(text=copy_payload)),
+    ]]
+    if MINI_APP_ENABLED:
+        sep = "&" if "?" in RAW_MINI_APP_URL else "?"
+        rows.append([InlineKeyboardButton(f"مینی‌اپ مبدل {data.name_fa}", web_app=WebAppInfo(url=f"{RAW_MINI_APP_URL}{sep}currency={data.code}"))])
     if not is_group:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "ارسال نرخ در گروه",
-                    switch_inline_query=data.name_fa,
-                )
-            ]
-        )
+        rows.append([InlineKeyboardButton("ارسال نرخ در گروه", switch_inline_query=data.name_fa)])
     return InlineKeyboardMarkup(rows)
 
 
-async def send_currency_poster(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    code: str,
-    is_group: bool = False,
-) -> None:
+async def send_currency_poster(update: Update, context: ContextTypes.DEFAULT_TYPE, code: str, is_group: bool = False) -> None:
     data = MARKET_DATA.get(code)
-    if not data:
+    if not data or not update.effective_message or not update.effective_chat:
         return
-
-    base_map = {
-        "USD": "assets/base_poster_usd.jpg",
-        "EUR": "assets/base_poster_eur.jpg",
-        "GBP": "assets/base_poster_eur.jpg",
-        "GOLD18": "assets/base_poster_gold.jpg",
-        "COIN_EMAMI": "assets/base_poster_gold.jpg",
-        "USDT": "assets/base_poster_crypto.jpg",
-    }
-
-    png_bytes = await asyncio.to_thread(
-        render_currency_poster,
-        data,
-        base_map.get(code),
-        None,
-        (${config.width}, ${config.height}),
-    )
-
     caption = (
         f"<b>{data.name_fa} ({data.code})</b>\\n"
         f"قیمت لحظه‌ای: <b>{format_toman(data.price_toman)} {data.unit_label_fa}</b>\\n"
-        f"خرید: {format_toman(data.buy_toman)} | فروش: {format_toman(data.sell_toman)}\\n"
-        f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}\\n"
-        f"{CHANNEL_HANDLE}"
+        f"خرید: {format_toman(data.buy_toman)}  |  فروش: {format_toman(data.sell_toman)}\\n"
+        f"{BOT_HANDLE}"
+    )
+    markup = currency_inline_keyboard(data, is_group=is_group)
+    reply_id = update.effective_message.message_id if (is_group and GROUP_REPLY_TO_MESSAGE) else None
+
+    jpeg_bytes = await asyncio.to_thread(
+        render_currency_poster,
+        data,
+        None,
+        None,
+        (${config.width}, ${config.height}),
+        BASE_DIR / "fonts" / "Vazirmatn-Bold.ttf",
+        BASE_DIR / "fonts" / "Vazirmatn-Regular.ttf",
+        BOT_HANDLE,
+        "JPEG",
     )
 
-    photo_file = io.BytesIO(png_bytes)
-    photo_file.name = f"{code.lower()}_poster.png"
+    for _ in range(2):
+        try:
+            photo = io.BytesIO(jpeg_bytes)
+            photo.name = f"{code.lower()}_poster.jpg"
+            await context.bot.send_photo(
+                chat_id=update.effective_chat.id,
+                photo=photo,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=markup,
+                reply_to_message_id=reply_id,
+                read_timeout=45.0,
+                write_timeout=45.0,
+                connect_timeout=25.0,
+            )
+            return
+        except TimedOut:
+            await asyncio.sleep(1.0)
+        except TelegramError:
+            break
 
-    message = update.effective_message
-    if not message:
-        return
-
-    await context.bot.send_photo(
+    await context.bot.send_message(
         chat_id=update.effective_chat.id,
-        photo=photo_file,
-        caption=caption,
+        text=caption,
         parse_mode="HTML",
-        reply_markup=currency_inline_keyboard(data, is_group=is_group),
-        reply_to_message_id=message.message_id if (is_group and GROUP_REPLY_TO_MESSAGE) else None,
-        disable_notification=GROUP_SILENT_MODE if is_group else False,
+        reply_markup=markup,
+        reply_to_message_id=reply_id,
     )
+
+
+async def post_init(app: Application) -> None:
+    global BOT_HANDLE
+    me = await app.bot.get_me()
+    if me.username:
+        BOT_HANDLE = f"@{me.username}"
+    logger.info("Bot handle detected from token: %s | MiniApp=%s", BOT_HANDLE, MINI_APP_ENABLED)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # تنظیم دکمه Menu Button تلگرام روی مینی‌اپ نرخ‌سنج
-    await context.bot.set_chat_menu_button(
-        chat_id=update.effective_chat.id,
-        menu_button=MenuButtonWebApp(text="نرخ‌سنج زنده", web_app=WebAppInfo(url=MINI_APP_URL)),
-    )
+    if not update.effective_chat or not update.message:
+        return
+    if MINI_APP_ENABLED:
+        await context.bot.set_chat_menu_button(
+            chat_id=update.effective_chat.id,
+            menu_button=MenuButtonWebApp(text="نرخ‌سنج زنده", web_app=WebAppInfo(url=RAW_MINI_APP_URL)),
+        )
+    rows = [
+        [KeyboardButton("دلار آمریکا"), KeyboardButton("یورو اروپا")],
+        [KeyboardButton("درهم امارات"), KeyboardButton("لیر ترکیه")],
+        [KeyboardButton("طلای ۱۸ عیار"), KeyboardButton("تتر (دلار دیجیتال)")],
+    ]
+    if MINI_APP_ENABLED:
+        rows.append([KeyboardButton(text="اجرای مینی‌اپ نرخ‌سنج", web_app=WebAppInfo(url=RAW_MINI_APP_URL))])
     await update.message.reply_text(
-        f"سلام! به ربات {CHANNEL_HANDLE} خوش آمدید.\\n"
-        "یکی از ارزهای زیر را انتخاب کنید یا مینی‌اپ تعاملی را اجرا نمایید:",
-        reply_markup=main_reply_keyboard(),
+        f"به ربات {BOT_HANDLE} خوش آمدید. نام هر ارز را ارسال کنید یا از منو انتخاب نمایید:",
+        reply_markup=ReplyKeyboardMarkup(rows, resize_keyboard=True),
     )
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    await query.answer("در حال تولید پوستر لحظه‌ای...")
+    if not query:
+        return
+    await query.answer("در حال تولید پوستر...")
     if query.data and query.data.startswith("rate:"):
         code = query.data.split(":", 1)[1]
-        is_group = update.effective_chat.type in ("group", "supergroup")
+        is_group = bool(update.effective_chat and update.effective_chat.type in ("group", "supergroup"))
         await send_currency_poster(update, context, code, is_group=is_group)
 
 
-async def handle_webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """دریافت داده‌های ارسالی از داخل Telegram Mini App (Telegram.WebApp.sendData)."""
-    raw = update.effective_message.web_app_data.data
-    try:
-        payload = json.loads(raw)
-        code = payload.get("currency", "USD")
-        summary = payload.get("summary", "")
-        if summary:
-            await update.effective_message.reply_text(summary)
-        await send_currency_poster(update, context, code, is_group=False)
-    except Exception:
-        await update.effective_message.reply_text("داده مینی‌اپ دریافت شد.")
-
-
 async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_message or not update.effective_message.text:
+    if not update.effective_message or not update.effective_message.text or not update.effective_chat:
         return
     is_group = update.effective_chat.type in ("group", "supergroup")
     code = detect_currency_code(update.effective_message.text)
     if not code:
         return
-
     if is_group:
         key = (update.effective_chat.id, code)
         now = time.monotonic()
         if now - _group_last_sent.get(key, 0.0) < GROUP_COOLDOWN_SECONDS:
             return
         _group_last_sent[key] = now
-
     await send_currency_poster(update, context, code, is_group=is_group)
 
 
 def main() -> None:
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .connect_timeout(30.0)
+        .read_timeout(45.0)
+        .write_timeout(45.0)
+        .media_write_timeout(60.0)
+        .post_init(post_init)
+        .build()
+    )
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CallbackQueryHandler(handle_callback))
-    app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, handle_webapp_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_messages))
-    print(f"ربات {CHANNEL_HANDLE} با موفقیت اجرا شد...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 
 if __name__ == "__main__":
@@ -585,24 +487,17 @@ httpx>=0.27.0
 `;
 }
 
-export const STARARZ_REPO_URL = 'https://github.com/arimakomi/StarArz';
-export const STARARZ_QUICK_INSTALL_CMD =
-  'bash <(curl -Ls https://raw.githubusercontent.com/arimakomi/StarArz/main/install.sh)';
-
-export function generateLinuxInstallerScript(config: PosterConfig): string {
-  const safeHandle = config.channelHandle.replace(/["'\\]/g, '');
+export function generateLinuxInstallerScript(_config: PosterConfig): string {
   return `#!/usr/bin/env bash
 # ==============================================================================
 # StarArz — Quick Linux Installer & Interactive Management CLI (stararz)
 # Repository: ${STARARZ_REPO_URL}
-# Channel Handle: ${safeHandle}
 # Quick Run: ${STARARZ_QUICK_INSTALL_CMD}
 # ==============================================================================
 
 set -euo pipefail
 
 REPO_URL="${STARARZ_REPO_URL}.git"
-RAW_INSTALLER_URL="https://raw.githubusercontent.com/arimakomi/StarArz/main/install.sh"
 INSTALL_DIR="/opt/stararz"
 BOT_DIR="\${INSTALL_DIR}/bot-python"
 VENV_DIR="\${INSTALL_DIR}/.venv"
@@ -660,10 +555,12 @@ download_persian_fonts() {
 
 configure_env() {
   mkdir -p "\${BOT_DIR}"
+  echo "Bot @username is detected automatically from your Telegram Bot Token."
   read -rsp "Enter Telegram Bot Token from @BotFather: " input_token
   echo ""
-  read -rp "Enter Mini App URL [https://your-domain.com/?mode=miniapp]: " input_miniapp
-  input_miniapp="\${input_miniapp:-https://your-domain.com/?mode=miniapp}"
+  echo "Telegram Mini App is OPTIONAL. Press Enter to skip (or type 'off' to disable)."
+  read -rp "Enter Mini App HTTPS URL [optional/disabled]: " input_miniapp
+  [[ "\${input_miniapp,,}" == "off" || "\${input_miniapp,,}" == "none" ]] && input_miniapp=""
   umask 077
   printf 'TELEGRAM_BOT_TOKEN="%s"\\nMINI_APP_URL="%s"\\n' "\${input_token}" "\${input_miniapp}" > "\${ENV_FILE}"
   chmod 600 "\${ENV_FILE}"
@@ -711,7 +608,7 @@ show_menu() {
     echo "   GitHub: ${STARARZ_REPO_URL}"
     echo "============================================================"
     echo "   1) Install / Reinstall StarArz (Full Auto Setup)"
-    echo "   2) Configure Bot Token & Mini App URL (.env)"
+    echo "   2) Configure Bot Token & Optional Mini App URL (.env)"
     echo "   3) Start StarArz Bot"
     echo "   4) Stop StarArz Bot"
     echo "   5) Restart StarArz Bot"
@@ -748,7 +645,6 @@ esac
 }
 
 export function generateReadmeMarkdown(config: PosterConfig): string {
-  const safeHandle = config.channelHandle.replace(/["'\\]/g, '');
   return `# ★ StarArz — ربات تلگرام هوشمند قیمت لحظه‌ای ارز با پوستر اختصاصی
 
 پروژه رسمی گیت‌هاب: ${STARARZ_REPO_URL}
@@ -762,14 +658,14 @@ ${STARARZ_QUICK_INSTALL_CMD}
 پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید تا منوی مدیریتی کامل (شروع، توقف، بروزرسانی از گیت‌هاب، تنظیم توکن، مشاهده لاگ زنده و تست پوستر Pillow) باز شود.
 
 ## امکانات اصلی
-- رندر خودکار پوستر گرافیکی با کتابخانه **Pillow (PIL)** و فونت فارسی \`${config.fontFamilyName}\` در ابعاد \`${config.width}×${config.height}\`
-- فعال در گروه‌های تلگرام با تشخیص هوشمند نام ارز (مثل دلار، یورو، درهم، طلا، سکه، تتر) و ضداسپم
-- پشتیبانی از قابلیت‌های جدید تلگرام شامل **Telegram Mini App (\`WebAppInfo\`)** و دکمه کپی تک‌کلیکی **(\`CopyTextButton\`)**
-- آیدی پیش‌فرض کانال/ربات: \`${safeHandle}\`
+- پشتیبانی از **۳۳ ارز و دارایی** (دلار، یورو، پوند، درهم، لیر، دلار کانادا و استرالیا، فرانک، یوان، ین، ریال عربستان، قطر و عمان، دینار کویت و عراق، روبل، کرون، روپیه، افغانی، درام ارمنستان، لاری گرجستان، منات آذربایجان، طلای ۱۸ و ۲۴ عیار، سکه امامی/نیم/ربع، انس جهانی طلا، تتر، بیت‌کوین، اتریوم، تون‌کوین و سولانا)
+- رندر خودکار پوستر فارسی کاملاً راست‌چین با کتابخانه **Pillow + HarfBuzz/Raqm** و فونت \`${config.fontFamilyName}\` در ابعاد \`${config.width}×${config.height}\`
+- **دریافت خودکار آیدی ربات (\`@username\`) از توکن تلگرام** بدون نیاز به تنظیم دستی
+- **مینی‌اپ تلگرام کاملاً دلبخواهی** (در صورت خالی گذاشتن \`MINI_APP_URL\` دکمه‌های وب‌اپ نمایش داده نمی‌شوند)
+- فعال در گروه‌های تلگرام با تشخیص هوشمند نام ارز، دکمه کپی تک‌کلیکی (\`CopyTextButton\`) و ضداسپم
 
 ## تنظیمات BotFather
 1. دستور \`/setprivacy\` را بزنید و حالت را روی \`Disable\` بگذارید تا ربات در گروه‌ها پیام‌ها را بخواند.
-2. دستور \`/setmenubutton\` را بزنید و آدرس مینی‌اپ را ثبت کنید.
+2. (اختیاری) اگر مینی‌اپ دارید، دستور \`/setmenubutton\` را بزنید و آدرس مینی‌اپ را ثبت کنید.
 `;
 }
-

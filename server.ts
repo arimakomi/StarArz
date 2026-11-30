@@ -45,21 +45,26 @@ async function syncLiveCrossRates(): Promise<{ rates: CurrencyRate[]; source: 'l
       const json = (await response.json()) as { result?: string; rates?: Record<string, number> };
       if (json.result === 'success' && json.rates) {
         const fx = json.rates;
+        const nonFiatCodes = new Set([
+          'USD', 'USDT', 'BTC', 'ETH', 'TON', 'SOL',
+          'GOLD18', 'GOLD24', 'COIN_EMAMI', 'COIN_HALF', 'COIN_QUARTER', 'XAU_OZ',
+        ]);
         cachedRates = cachedRates.map((item) => {
-          if (item.code === 'USD' || item.code === 'USDT' || item.code === 'GOLD18' || item.code === 'COIN_EMAMI' || item.code === 'BTC') {
+          if (nonFiatCodes.has(item.code)) {
             return { ...item, updatedAt: timeFa };
           }
           const unitsPerUsd = fx[item.code];
           if (typeof unitsPerUsd === 'number' && unitsPerUsd > 0) {
-            const derivedToman = Math.round((usdBase / unitsPerUsd) / 10) * 10;
-            const spread = Math.max(40, Math.round(derivedToman * 0.0045 / 10) * 10);
+            const multiplier = item.code === 'IQD' || item.code === 'AMD' ? 100 : 1;
+            const derivedToman = Math.max(10, Math.round(((usdBase / unitsPerUsd) * multiplier) / 5) * 5);
+            const spread = Math.max(10, Math.round((derivedToman * 0.005) / 5) * 5);
             return {
               ...item,
               priceToman: derivedToman,
-              buyToman: derivedToman - spread,
+              buyToman: Math.max(1, derivedToman - spread),
               sellToman: derivedToman + spread,
               high24h: Math.max(item.high24h, derivedToman + spread * 2),
-              low24h: Math.min(item.low24h, derivedToman - spread * 2),
+              low24h: Math.min(item.low24h, Math.max(1, derivedToman - spread * 2)),
               updatedAt: timeFa,
             };
           }
