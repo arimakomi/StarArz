@@ -1,10 +1,11 @@
 """
-bot.py — ربات تلگرام کامل StarArz با ۳۳ ارز و دارایی، پوستر فارسی راست‌چین، فعال در گروه‌ها
+bot.py — ربات تلگرام کامل StarArz با ۳۸ ارز، طلا، سکه و رمزارز زنده (بیت‌پین + TGJU)
 ویژگی‌ها:
+- دریافت قیمت لحظه‌ای رمزارزها و تتر مستقیم از API رسمی بیت‌پین (docs.bitpin.ir)
+- دریافت قیمت لحظه‌ای ارزهای بازار آزاد، طلا و سکه از TGJU (همراه با Fallback هوشمند روی PAXG/USDT بیت‌پین)
+- رندر پوستر فارسی راست‌چین با لوگوی شفاف StarArz (assets/stararz_logo.png)
 - دریافت خودکار آیدی ربات (@username) از توکن تلگرام هنگام اجرا (get_me)
-- مینی‌اپ تلگرام کاملاً دلبخواهی (در صورت خالی بودن MINI_APP_URL دکمه‌های وب‌اپ نمایش داده نمی‌شوند)
-- تایم‌اوت بالا و آپلود سریع JPEG برای جلوگیری از خطای ReadTimeout/TimedOut در ارسال عکس
-- همگام‌سازی زنده نرخ متقاطع ارزهای جهانی + پشتیبانی از ۳۳ ارز، طلا، سکه و رمزارز
+- مینی‌اپ تلگرام دلبخواهی با اعتبارسنجی دقیق HTTPS و سازگار با هر دو حالت کیبورد و منو
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ import os
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-import httpx
 from dotenv import load_dotenv
 from telegram import (
     CopyTextButton,
@@ -40,6 +41,7 @@ from telegram.ext import (
     filters,
 )
 
+from market_fetcher import sync_live_market_data
 from poster_generator import CurrencyPosterData, format_toman, render_currency_poster
 
 load_dotenv()
@@ -53,9 +55,6 @@ logger = logging.getLogger("stararz")
 BASE_DIR = Path(__file__).resolve().parent
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
 RAW_MINI_APP_URL = os.environ.get("MINI_APP_URL", "").strip()
-MINI_APP_ENABLED = (
-    RAW_MINI_APP_URL.startswith("https://") and "your-domain.com" not in RAW_MINI_APP_URL
-)
 CUSTOM_HANDLE_OVERRIDE = os.environ.get("CHANNEL_HANDLE", "").strip()
 GROUP_COOLDOWN_SECONDS = int(os.environ.get("GROUP_COOLDOWN_SECONDS", "10"))
 
@@ -63,53 +62,80 @@ GROUP_COOLDOWN_SECONDS = int(os.environ.get("GROUP_COOLDOWN_SECONDS", "10"))
 BOT_HANDLE = CUSTOM_HANDLE_OVERRIDE or "@StarArzBot"
 BOT_DISPLAY_NAME = "StarArz"
 
-# کاتالوگ کامل ۳۳ ارز، واحد پول جهانی، طلا، سکه و رمزارز
+
+def build_mini_app_url(raw_url: str, currency_code: Optional[str] = None) -> Optional[str]:
+    cleaned = raw_url.strip()
+    if not cleaned or not cleaned.startswith("https://"):
+        return None
+    if "your-domain.com" in cleaned or "example.com" in cleaned:
+        return None
+    try:
+        parsed = urlparse(cleaned)
+        if parsed.scheme != "https" or not parsed.netloc:
+            return None
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        if currency_code:
+            query["currency"] = currency_code.upper()
+        return urlunparse(parsed._replace(query=urlencode(query)))
+    except Exception:
+        return None
+
+
+MINI_APP_BASE_URL = build_mini_app_url(RAW_MINI_APP_URL)
+MINI_APP_ENABLED = MINI_APP_BASE_URL is not None
+
+# کاتالوگ کامل ۳۸ ارز، واحد پول جهانی، طلا، سکه و رمزارز (مقادیر اولیه بلافاصله از بیت‌پین + TGJU بروز می‌شوند)
 MARKET_DATA: Dict[str, CurrencyPosterData] = {
-    # ارزهای پرکاربرد
-    "USD": CurrencyPosterData("USD", "دلار آمریکا", "US Dollar", 82450, 82100, 82650, 1.24, 82800, 81350, accent_hex="#34D399"),
-    "EUR": CurrencyPosterData("EUR", "یورو اروپا", "Euro", 89320, 88900, 89600, 0.86, 89750, 88400, accent_hex="#38BDF8"),
-    "GBP": CurrencyPosterData("GBP", "پوند انگلیس", "British Pound", 104650, 104100, 105050, -0.42, 105300, 104200, accent_hex="#38BDF8"),
-    "AED": CurrencyPosterData("AED", "درهم امارات", "UAE Dirham", 22480, 22350, 22580, 1.08, 22610, 22190, accent_hex="#34D399"),
-    "TRY": CurrencyPosterData("TRY", "لیر ترکیه", "Turkish Lira", 2380, 2340, 2420, -0.15, 2410, 2350, accent_hex="#38BDF8"),
-    "CAD": CurrencyPosterData("CAD", "دلار کانادا", "Canadian Dollar", 58940, 58500, 59300, 0.54, 59200, 58400, accent_hex="#34D399"),
-    # ارزهای بین‌المللی و منطقه‌ای
-    "CHF": CurrencyPosterData("CHF", "فرانک سوئیس", "Swiss Franc", 93800, 93250, 94250, 0.62, 94150, 93000, accent_hex="#38BDF8"),
-    "CNY": CurrencyPosterData("CNY", "یوان چین", "Chinese Yuan", 11420, 11290, 11540, 0.31, 11500, 11310, accent_hex="#34D399"),
-    "AUD": CurrencyPosterData("AUD", "دلار استرالیا", "Australian Dollar", 53650, 53200, 54050, 0.44, 53900, 53100, accent_hex="#34D399"),
-    "JPY": CurrencyPosterData("JPY", "ین ژاپن", "Japanese Yen", 545, 535, 555, -0.28, 555, 540, accent_hex="#38BDF8"),
-    "SAR": CurrencyPosterData("SAR", "ریال عربستان", "Saudi Riyal", 21980, 21800, 22150, 0.72, 22100, 21750, accent_hex="#34D399"),
-    "QAR": CurrencyPosterData("QAR", "ریال قطر", "Qatari Riyal", 22640, 22450, 22800, 0.65, 22750, 22400, accent_hex="#34D399"),
-    "KWD": CurrencyPosterData("KWD", "دینار کویت", "Kuwaiti Dinar", 268400, 266500, 269900, 0.91, 269500, 265800, accent_hex="#34D399"),
-    "IQD": CurrencyPosterData("IQD", "دینار عراق (۱۰۰ دینار)", "Iraqi Dinar", 6290, 6200, 6380, 0.40, 6350, 6210, accent_hex="#34D399"),
-    "OMR": CurrencyPosterData("OMR", "ریال عمان", "Omani Rial", 214100, 212800, 215400, 0.78, 215000, 212200, accent_hex="#34D399"),
-    "RUB": CurrencyPosterData("RUB", "روبل روسیه", "Russian Ruble", 840, 820, 860, -0.35, 860, 825, accent_hex="#38BDF8"),
-    "SEK": CurrencyPosterData("SEK", "کرون سوئد", "Swedish Krona", 7640, 7550, 7730, 0.22, 7700, 7560, accent_hex="#38BDF8"),
-    "INR": CurrencyPosterData("INR", "روپیه هند", "Indian Rupee", 975, 955, 995, 0.18, 990, 960, accent_hex="#34D399"),
-    "AFN": CurrencyPosterData("AFN", "افغانی افغانستان", "Afghan Afghani", 1190, 1170, 1215, 0.51, 1210, 1170, accent_hex="#34D399"),
-    "AMD": CurrencyPosterData("AMD", "درام ارمنستان (۱۰۰ درام)", "Armenian Dram", 21200, 20900, 21500, 0.34, 21400, 20950, accent_hex="#38BDF8"),
-    "GEL": CurrencyPosterData("GEL", "لاری گرجستان", "Georgian Lari", 29950, 29600, 30300, 0.47, 30200, 29650, accent_hex="#38BDF8"),
-    "AZN": CurrencyPosterData("AZN", "منات آذربایجان", "Azerbaijani Manat", 48500, 48050, 48900, 0.63, 48800, 48100, accent_hex="#34D399"),
-    # طلا و سکه
-    "GOLD18": CurrencyPosterData("GOLD18", "طلای ۱۸ عیار", "18K Gold (1g)", 5842000, 5810000, 5865000, 1.92, 5870000, 5720000, unit_label_fa="تومان / گرم", accent_hex="#F59E0B"),
-    "GOLD24": CurrencyPosterData("GOLD24", "طلای ۲۴ عیار", "24K Gold (1g)", 7789000, 7745000, 7825000, 1.95, 7830000, 7630000, unit_label_fa="تومان / گرم", accent_hex="#F59E0B"),
-    "COIN_EMAMI": CurrencyPosterData("COIN_EMAMI", "سکه امامی", "Emami Gold Coin", 66950000, 66400000, 67300000, 2.15, 67400000, 65500000, accent_hex="#F59E0B"),
-    "COIN_HALF": CurrencyPosterData("COIN_HALF", "نیم سکه بهار آزادی", "Half Gold Coin", 36400000, 36000000, 36800000, 1.65, 36900000, 35800000, accent_hex="#F59E0B"),
-    "COIN_QUARTER": CurrencyPosterData("COIN_QUARTER", "ربع سکه بهار آزادی", "Quarter Gold Coin", 19850000, 19550000, 20150000, 1.40, 20200000, 19500000, accent_hex="#F59E0B"),
-    "XAU_OZ": CurrencyPosterData("XAU_OZ", "انس جهانی طلا", "Gold Ounce (USD)", 2658, 2655, 2661, 0.82, 2672, 2634, unit_label_fa="دلار آمریکا", accent_hex="#F59E0B"),
-    # رمزارزها
-    "USDT": CurrencyPosterData("USDT", "تتر (دلار دیجیتال)", "Tether USDT", 82980, 82750, 83150, 1.38, 83300, 81700, accent_hex="#2DD4BF"),
-    "BTC": CurrencyPosterData("BTC", "بیت‌کوین", "Bitcoin", 7945000000, 7920000000, 7970000000, 3.45, 8010000000, 7680000000, accent_hex="#2DD4BF"),
-    "ETH": CurrencyPosterData("ETH", "اتریوم", "Ethereum", 296500000, 294800000, 298200000, 2.28, 301000000, 289000000, accent_hex="#2DD4BF"),
-    "TON": CurrencyPosterData("TON", "تون‌کوین", "Toncoin", 512000, 508000, 516000, 1.85, 524000, 498000, accent_hex="#2DD4BF"),
-    "SOL": CurrencyPosterData("SOL", "سولانا", "Solana", 19650000, 19500000, 19800000, 2.74, 20100000, 19100000, accent_hex="#2DD4BF"),
+    # ارزهای پرکاربرد (TGJU)
+    "USD": CurrencyPosterData("USD", "دلار آمریکا", "US Dollar", 295000, 293800, 296200, -1.35, 300000, 295000, accent_hex="#34D399"),
+    "EUR": CurrencyPosterData("EUR", "یورو اروپا", "Euro", 324880, 323600, 326150, -2.07, 328090, 324850, accent_hex="#38BDF8"),
+    "GBP": CurrencyPosterData("GBP", "پوند انگلیس", "British Pound", 388690, 387150, 390250, -2.05, 392340, 388330, accent_hex="#38BDF8"),
+    "AED": CurrencyPosterData("AED", "درهم امارات", "UAE Dirham", 81262, 80950, 81600, -1.47, 81725, 81252, accent_hex="#34D399"),
+    "TRY": CurrencyPosterData("TRY", "لیر ترکیه", "Turkish Lira", 5880, 5850, 5910, -1.53, 5910, 5870, accent_hex="#38BDF8"),
+    "CAD": CurrencyPosterData("CAD", "دلار کانادا", "Canadian Dollar", 208940, 208100, 209800, -1.78, 210340, 208940, accent_hex="#34D399"),
+    # ارزهای بین‌المللی و منطقه‌ای (TGJU)
+    "CHF": CurrencyPosterData("CHF", "فرانک سوئیس", "Swiss Franc", 354120, 352700, 355550, -2.29, 357830, 353970, accent_hex="#38BDF8"),
+    "CNY": CurrencyPosterData("CNY", "یوان چین", "Chinese Yuan", 44840, 44660, 45020, -1.49, 45090, 44830, accent_hex="#34D399"),
+    "AUD": CurrencyPosterData("AUD", "دلار استرالیا", "Australian Dollar", 197240, 196450, 198050, -2.15, 198970, 196920, accent_hex="#34D399"),
+    "JPY": CurrencyPosterData("JPY", "ین ژاپن", "Japanese Yen", 1870, 1860, 1880, -1.56, 1881, 1869, accent_hex="#38BDF8"),
+    "SAR": CurrencyPosterData("SAR", "ریال عربستان", "Saudi Riyal", 79498, 79180, 79820, -1.55, 79955, 79492, accent_hex="#34D399"),
+    "QAR": CurrencyPosterData("QAR", "ریال قطر", "Qatari Riyal", 80860, 80540, 81180, -5.19, 81260, 80490, accent_hex="#34D399"),
+    "KWD": CurrencyPosterData("KWD", "دینار کویت", "Kuwaiti Dinar", 960540, 956700, 964400, -1.35, 966060, 960460, accent_hex="#34D399"),
+    "IQD": CurrencyPosterData("IQD", "دینار عراق (۱۰۰ دینار)", "Iraqi Dinar", 19140, 19060, 19220, -4.08, 19240, 19050, accent_hex="#34D399"),
+    "OMR": CurrencyPosterData("OMR", "ریال عمان", "Omani Rial", 775820, 772700, 778900, -1.51, 780470, 775750, accent_hex="#34D399"),
+    "RUB": CurrencyPosterData("RUB", "روبل روسیه", "Russian Ruble", 3651, 3635, 3670, -1.18, 3684, 3618, accent_hex="#38BDF8"),
+    "SEK": CurrencyPosterData("SEK", "کرون سوئد", "Swedish Krona", 29000, 28880, 29120, -1.79, 29450, 28920, accent_hex="#38BDF8"),
+    "INR": CurrencyPosterData("INR", "روپیه هند", "Indian Rupee", 3222, 3208, 3236, -0.78, 3241, 3221, accent_hex="#34D399"),
+    "AFN": CurrencyPosterData("AFN", "افغانی افغانستان", "Afghan Afghani", 4639, 4620, 4660, -1.47, 4706, 4639, accent_hex="#34D399"),
+    "AMD": CurrencyPosterData("AMD", "درام ارمنستان (۱۰۰ درام)", "Armenian Dram", 82900, 82550, 83250, -1.45, 83200, 79800, accent_hex="#38BDF8"),
+    "GEL": CurrencyPosterData("GEL", "لاری گرجستان", "Georgian Lari", 114900, 114450, 115350, -1.45, 115510, 114890, accent_hex="#38BDF8"),
+    "AZN": CurrencyPosterData("AZN", "منات آذربایجان", "Azerbaijani Manat", 175360, 174650, 176050, -1.51, 176360, 175340, accent_hex="#34D399"),
+    # طلا و سکه (TGJU + Fallback بیت‌پین PAXG)
+    "GOLD18": CurrencyPosterData("GOLD18", "طلای ۱۸ عیار", "18K Gold (1g)", 25785300, 25682000, 25888000, -3.18, 26604600, 25738700, unit_label_fa="تومان / گرم", accent_hex="#F59E0B"),
+    "GOLD24": CurrencyPosterData("GOLD24", "طلای ۲۴ عیار", "24K Gold (1g)", 34380100, 34243000, 34518000, -3.18, 35472500, 34317900, unit_label_fa="تومان / گرم", accent_hex="#F59E0B"),
+    "COIN_EMAMI": CurrencyPosterData("COIN_EMAMI", "سکه امامی", "Emami Gold Coin", 262005000, 260957000, 263053000, -2.76, 266270000, 261990000, accent_hex="#F59E0B"),
+    "COIN_HALF": CurrencyPosterData("COIN_HALF", "نیم سکه بهار آزادی", "Half Gold Coin", 139230000, 138673000, 139787000, -2.12, 141040000, 139120000, accent_hex="#F59E0B"),
+    "COIN_QUARTER": CurrencyPosterData("COIN_QUARTER", "ربع سکه بهار آزادی", "Quarter Gold Coin", 75080000, 74780000, 75380000, -2.69, 76030000, 75000000, accent_hex="#F59E0B"),
+    "XAU_OZ": CurrencyPosterData("XAU_OZ", "انس جهانی طلا", "Gold Ounce (USD)", 3638, 3634, 3642, -0.16, 3698, 3609, unit_label_fa="دلار آمریکا", accent_hex="#F59E0B"),
+    # رمزارزها (API رسمی بیت‌پین - docs.bitpin.ir)
+    "USDT": CurrencyPosterData("USDT", "تتر (دلار دیجیتال)", "Tether USDT", 299950, 299200, 300700, 0.0, 299951, 299942, accent_hex="#2DD4BF"),
+    "BTC": CurrencyPosterData("BTC", "بیت‌کوین", "Bitcoin", 17729280000, 17684957000, 17773603000, -2.42, 18444000000, 17700000000, accent_hex="#2DD4BF"),
+    "ETH": CurrencyPosterData("ETH", "اتریوم", "Ethereum", 495944000, 494704000, 497184000, -1.42, 513000000, 490500000, accent_hex="#2DD4BF"),
+    "TON": CurrencyPosterData("TON", "تون‌کوین", "Toncoin", 286152, 285450, 286850, -1.64, 296350, 283452, accent_hex="#2DD4BF"),
+    "SOL": CurrencyPosterData("SOL", "سولانا", "Solana", 21371500, 21318000, 21425000, -1.76, 22090900, 21250000, accent_hex="#2DD4BF"),
+    "TRX": CurrencyPosterData("TRX", "ترون", "TRON", 89672, 89450, 89900, -1.10, 91212, 89086, accent_hex="#2DD4BF"),
+    "DOGE": CurrencyPosterData("DOGE", "دوج‌کوین", "Dogecoin", 17556, 17510, 17600, 0.40, 17752, 17140, accent_hex="#2DD4BF"),
+    "BNB": CurrencyPosterData("BNB", "بایننس‌کوین", "BNB", 166036000, 165620000, 166450000, -1.29, 170594000, 165245000, accent_hex="#2DD4BF"),
+    "XRP": CurrencyPosterData("XRP", "ریپل", "Ripple XRP", 280100, 279400, 280800, -2.21, 288959, 280000, accent_hex="#2DD4BF"),
+    "PAXG": CurrencyPosterData("PAXG", "پکس‌گلد (طلای دیجیتال)", "PAX Gold", 1096341000, 1093600000, 1099080000, -1.42, 1123766000, 1087728000, accent_hex="#F59E0B"),
 }
 
 CURRENCY_CATEGORIES: Dict[str, List[str]] = {
     "popular": ["USD", "EUR", "GBP", "AED", "TRY", "CAD"],
     "regional": ["SAR", "QAR", "KWD", "IQD", "OMR", "AFN", "AMD", "GEL", "AZN"],
     "world": ["CHF", "CNY", "AUD", "JPY", "RUB", "SEK", "INR"],
-    "gold": ["GOLD18", "GOLD24", "COIN_EMAMI", "COIN_HALF", "COIN_QUARTER", "XAU_OZ"],
-    "crypto": ["USDT", "BTC", "ETH", "TON", "SOL"],
+    "gold": ["GOLD18", "GOLD24", "COIN_EMAMI", "COIN_HALF", "COIN_QUARTER", "XAU_OZ", "PAXG"],
+    "crypto": ["USDT", "BTC", "ETH", "TON", "SOL", "TRX", "DOGE", "BNB", "XRP"],
 }
 
 CURRENCY_KEYWORDS: Dict[str, List[str]] = {
@@ -146,11 +172,15 @@ CURRENCY_KEYWORDS: Dict[str, List[str]] = {
     "ETH": ["اتریوم", "اتريوم", "eth", "ethereum"],
     "TON": ["تون", "تون کوین", "تون‌کوین", "ton", "toncoin"],
     "SOL": ["سولانا", "sol", "solana"],
+    "TRX": ["ترون", "trx", "tron"],
+    "DOGE": ["دوج", "دوج کوین", "دوج‌کوین", "doge", "dogecoin"],
+    "BNB": ["بایننس", "بایننس کوین", "bnb"],
+    "XRP": ["ریپل", "xrp", "ripple"],
+    "PAXG": ["پکس گلد", "پکس‌گلد", "طلای دیجیتال", "paxg"],
 }
 
 _group_last_sent: Dict[tuple[int, str], float] = {}
 _poster_cache: Dict[tuple[str, int, str], tuple[float, bytes]] = {}
-_last_fx_sync: float = 0.0
 
 
 def normalize_fa(text: str) -> str:
@@ -188,41 +218,6 @@ def detect_currency_code(text: str) -> Optional[str]:
     return matches[0][1]
 
 
-async def maybe_sync_cross_rates() -> None:
-    """بروزرسانی غیرمسدودکننده نرخ متقاطع ارزهای جهانی بر پایه نرخ دلار بازار."""
-    global _last_fx_sync
-    now = time.monotonic()
-    if now - _last_fx_sync < 600:
-        return
-    _last_fx_sync = now
-    usd_base = MARKET_DATA["USD"].price_toman
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get("https://open.er-api.com/v6/latest/USD")
-            if resp.status_code != 200:
-                return
-            payload = resp.json()
-            rates = payload.get("rates")
-            if not isinstance(rates, dict):
-                return
-            for code, item in MARKET_DATA.items():
-                if code in ("USD", "GOLD18", "GOLD24", "COIN_EMAMI", "COIN_HALF", "COIN_QUARTER", "XAU_OZ", "USDT", "BTC", "ETH", "TON", "SOL"):
-                    continue
-                per_usd = rates.get(code)
-                if isinstance(per_usd, (int, float)) and per_usd > 0:
-                    multiplier = 100 if code in ("IQD", "AMD") else 1
-                    derived = max(10, int(round((usd_base / per_usd) * multiplier / 5.0) * 5))
-                    spread = max(10, int(round(derived * 0.005 / 5.0) * 5))
-                    item.price_toman = derived
-                    item.buy_toman = max(1, derived - spread)
-                    item.sell_toman = derived + spread
-                    item.high_24h = max(item.high_24h, derived + spread * 2)
-                    item.low_24h = min(item.low_24h, max(1, derived - spread * 2))
-            logger.info("Cross FX rates synchronized from open.er-api.com.")
-    except Exception as exc:
-        logger.debug("Skipped live FX sync (%s); keeping cached rates.", exc)
-
-
 def resolve_base_poster(code: str) -> Optional[Path]:
     assets_dir = BASE_DIR / "assets"
     if code in CURRENCY_CATEGORIES["gold"]:
@@ -242,12 +237,12 @@ def main_reply_keyboard() -> ReplyKeyboardMarkup:
         [KeyboardButton("ارزهای بین‌المللی"), KeyboardButton("طلا و سکه")],
         [KeyboardButton("تتر و رمزارزها"), KeyboardButton("تابلو کامل قیمت‌ها")],
     ]
-    if MINI_APP_ENABLED:
+    if MINI_APP_ENABLED and MINI_APP_BASE_URL:
         rows.append(
             [
                 KeyboardButton(
                     text="اجرای مینی‌اپ نرخ‌سنج و مبدل ارز",
-                    web_app=WebAppInfo(url=RAW_MINI_APP_URL),
+                    web_app=WebAppInfo(url=MINI_APP_BASE_URL),
                 )
             ]
         )
@@ -268,12 +263,12 @@ def category_inline_keyboard(cat_key: str) -> InlineKeyboardMarkup:
                 )
             )
         rows.append(pair)
-    if MINI_APP_ENABLED:
+    if MINI_APP_ENABLED and MINI_APP_BASE_URL:
         rows.append(
             [
                 InlineKeyboardButton(
                     "اجرای مینی‌اپ کامل",
-                    web_app=WebAppInfo(url=RAW_MINI_APP_URL),
+                    web_app=WebAppInfo(url=MINI_APP_BASE_URL),
                 )
             ]
         )
@@ -284,20 +279,21 @@ def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -
     copy_payload = f"{data.name_fa}: {format_toman(data.price_toman)} {data.unit_label_fa}"
     rows: List[List[InlineKeyboardButton]] = [
         [
-            InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"rate:{data.code}"),
+            InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"refresh:{data.code}"),
             InlineKeyboardButton("کپی قیمت", copy_text=CopyTextButton(text=copy_payload)),
         ]
     ]
-    if MINI_APP_ENABLED:
-        sep = "&" if "?" in RAW_MINI_APP_URL else "?"
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"باز کردن مینی‌اپ مبدل {data.name_fa}",
-                    web_app=WebAppInfo(url=f"{RAW_MINI_APP_URL}{sep}currency={data.code}"),
-                )
-            ]
-        )
+    if MINI_APP_ENABLED and MINI_APP_BASE_URL:
+        curr_url = build_mini_app_url(MINI_APP_BASE_URL, data.code)
+        if curr_url:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"باز کردن مینی‌اپ مبدل {data.name_fa}",
+                        web_app=WebAppInfo(url=curr_url),
+                    )
+                ]
+            )
     if not is_group:
         rows.append([InlineKeyboardButton("ارسال نرخ در گروه", switch_inline_query=data.name_fa)])
     return InlineKeyboardMarkup(rows)
@@ -318,6 +314,8 @@ def get_cached_poster_jpeg(data: CurrencyPosterData) -> bytes:
         font_regular_path=BASE_DIR / "fonts" / "Vazirmatn-Regular.ttf",
         channel_handle=BOT_HANDLE,
         image_format="JPEG",
+        logo_path=BASE_DIR / "assets" / "stararz_logo.png",
+        show_logo=True,
     )
     _poster_cache[cache_key] = (now, jpeg_bytes)
     return jpeg_bytes
@@ -328,15 +326,17 @@ async def send_currency_poster(
     context: ContextTypes.DEFAULT_TYPE,
     code: str,
     is_group: bool = False,
+    force_refresh: bool = False,
 ) -> None:
-    await maybe_sync_cross_rates()
+    await sync_live_market_data(MARKET_DATA, force=force_refresh)
     data = MARKET_DATA.get(code)
     if not data or not update.effective_message or not update.effective_chat:
         return
 
+    source_note = "بیت‌پین" if code in ("USDT", "BTC", "ETH", "TON", "SOL", "TRX", "DOGE", "BNB", "XRP", "PAXG") else "بازار آزاد"
     caption = (
         f"<b>{data.name_fa} ({data.code})</b>\n"
-        f"قیمت لحظه‌ای: <b>{format_toman(data.price_toman)} {data.unit_label_fa}</b>\n"
+        f"قیمت لحظه‌ای ({source_note}): <b>{format_toman(data.price_toman)} {data.unit_label_fa}</b>\n"
         f"خرید: {format_toman(data.buy_toman)}  |  فروش: {format_toman(data.sell_toman)}\n"
         f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}\n"
         f"{BOT_HANDLE}"
@@ -357,7 +357,6 @@ async def send_currency_poster(
         )
         return
 
-    # ارسال با تکرار خودکار (Retry) در صورت کندی موقت شبکه + Fallback متنی تا هرگز قیمت بی‌جواب نماند
     for attempt in range(2):
         try:
             photo_file = io.BytesIO(jpeg_bytes)
@@ -381,7 +380,6 @@ async def send_currency_poster(
             logger.error("Telegram error in send_photo for %s: %s", code, exc)
             break
 
-    # در صورت قطع موقت آپلود مدیا، نرخ دقیق را به‌صورت متنی ارسال کن تا کاربر معطل نماند
     await context.bot.send_message(
         chat_id=update.effective_chat.id,
         text=caption,
@@ -392,7 +390,7 @@ async def send_currency_poster(
 
 
 async def post_init(app: Application) -> None:
-    """دریافت خودکار آیدی ربات از توکن تلگرام و همگام‌سازی اولیه نرخ‌ها."""
+    """دریافت خودکار آیدی ربات از توکن تلگرام و دریافت لحظه‌ای قیمت‌ها از بیت‌پین + TGJU."""
     global BOT_HANDLE, BOT_DISPLAY_NAME
     try:
         me = await app.bot.get_me()
@@ -401,33 +399,34 @@ async def post_init(app: Application) -> None:
         if me.first_name:
             BOT_DISPLAY_NAME = me.first_name
         logger.info(
-            "Bot initialized automatically from token: %s (%s) | MiniApp=%s",
+            "Bot initialized from token: %s (%s) | MiniApp=%s",
             BOT_HANDLE,
             BOT_DISPLAY_NAME,
-            "ENABLED" if MINI_APP_ENABLED else "OPTIONAL/OFF",
+            MINI_APP_BASE_URL if MINI_APP_ENABLED else "OPTIONAL/OFF",
         )
     except Exception as exc:
         logger.warning("Could not fetch bot username via get_me(): %s", exc)
 
-    await maybe_sync_cross_rates()
+    await sync_live_market_data(MARKET_DATA, force=True)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_chat or not update.message:
         return
-    if MINI_APP_ENABLED:
+    if MINI_APP_ENABLED and MINI_APP_BASE_URL:
         try:
             await context.bot.set_chat_menu_button(
                 chat_id=update.effective_chat.id,
-                menu_button=MenuButtonWebApp(text="نرخ‌سنج زنده", web_app=WebAppInfo(url=RAW_MINI_APP_URL)),
+                menu_button=MenuButtonWebApp(text="نرخ‌سنج زنده", web_app=WebAppInfo(url=MINI_APP_BASE_URL)),
             )
         except TelegramError:
             pass
 
+    await sync_live_market_data(MARKET_DATA, force=False)
     await update.message.reply_text(
         f"سلام! به ربات {BOT_HANDLE} خوش آمدید.\n"
-        f"بیش از {len(MARKET_DATA)} ارز، واحد پول جهانی، طلا، سکه و رمزارز با پوستر اختصاصی آماده است.\n"
-        "یکی از دسته‌های زیر را انتخاب کنید یا نام ارز (مثلاً دلار، یورو، درهم، دینار عراق، لیر، طلا یا تتر) را بنویسید:",
+        f"{len(MARKET_DATA)} ارز، طلا، سکه و رمزارز با نرخ زنده بیت‌پین و بازار آزاد همراه با پوستر اختصاصی آماده است.\n"
+        "یکی از دسته‌های زیر را انتخاب کنید یا نام ارز (مثلاً دلار، یورو، درهم، طلا، تتر، بیت‌کوین یا ترون) را بنویسید:",
         reply_markup=main_reply_keyboard(),
     )
 
@@ -437,13 +436,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not query:
         return
     try:
-        await query.answer("در حال آماده‌سازی پوستر...")
+        await query.answer("در حال دریافت نرخ لحظه‌ای و تولید پوستر...")
     except TelegramError:
         pass
-    if query.data and query.data.startswith("rate:"):
+    if query.data and (query.data.startswith("rate:") or query.data.startswith("refresh:")):
+        is_force = query.data.startswith("refresh:")
         code = query.data.split(":", 1)[1]
         is_group = bool(update.effective_chat and update.effective_chat.type in ("group", "supergroup"))
-        await send_currency_poster(update, context, code, is_group=is_group)
+        await send_currency_poster(update, context, code, is_group=is_group, force_refresh=is_force)
 
 
 async def handle_webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -451,7 +451,7 @@ async def handle_webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     try:
         payload = json.loads(update.effective_message.web_app_data.data)
-        code = payload.get("currency", "USD")
+        code = str(payload.get("currency", "USD")).upper()
         if payload.get("summary"):
             await update.effective_message.reply_text(str(payload["summary"]))
         await send_currency_poster(update, context, code, is_group=False)
@@ -467,21 +467,22 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if not is_group:
         menu_map = {
-            "ارزهای پرکاربرد": ("popular", "ارزهای پرکاربرد بازار آزاد:"),
+            "ارزهای پرکاربرد": ("popular", "ارزهای پرکاربرد بازار آزاد (نرخ زنده):"),
             "ارزهای منطقه‌ای و همسایه": ("regional", "ارزهای کشورهای همسایه و منطقه:"),
             "ارزهای بین‌المللی": ("world", "ارزهای بین‌المللی:"),
             "طلا و سکه": ("gold", "بازار طلا، سکه و انس جهانی:"),
-            "تتر و رمزارزها": ("crypto", "تتر و رمزارزهای شاخص:"),
+            "تتر و رمزارزها": ("crypto", "تتر و رمزارزها (قیمت زنده بیت‌پین):"),
         }
         if text in menu_map:
+            await sync_live_market_data(MARKET_DATA, force=False)
             cat_key, title = menu_map[text]
             await update.effective_message.reply_text(title, reply_markup=category_inline_keyboard(cat_key))
             return
 
         if text == "تابلو کامل قیمت‌ها":
-            await maybe_sync_cross_rates()
-            summary_codes = ["USD", "EUR", "GBP", "AED", "TRY", "CAD", "SAR", "IQD", "GOLD18", "COIN_EMAMI", "USDT", "BTC"]
-            lines = [f"<b>تابلو خلاصه بازار — {BOT_HANDLE}</b>", ""]
+            await sync_live_market_data(MARKET_DATA, force=True)
+            summary_codes = ["USD", "EUR", "GBP", "AED", "TRY", "GOLD18", "COIN_EMAMI", "USDT", "BTC", "ETH", "TRX", "TON"]
+            lines = [f"<b>تابلو زنده بازار — {BOT_HANDLE}</b>", ""]
             for c in summary_codes:
                 d = MARKET_DATA[c]
                 lines.append(f"• {d.name_fa}: <b>{format_toman(d.price_toman)}</b> {d.unit_label_fa}")

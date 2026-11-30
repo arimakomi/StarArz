@@ -3,6 +3,7 @@ import { Download } from 'lucide-react';
 import {
   CurrencyRate,
   PosterConfig,
+  STARARZ_LOGO_URL,
   formatPercentFa,
   formatToman,
   getTehranJalaliStamp,
@@ -79,7 +80,6 @@ export const CurrencyPosterCanvas: React.FC<CurrencyPosterCanvasProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Wait briefly for web fonts if available so Vazirmatn renders cleanly
       if (document.fonts && document.fonts.ready) {
         try {
           await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 300))]);
@@ -88,7 +88,10 @@ export const CurrencyPosterCanvas: React.FC<CurrencyPosterCanvasProps> = ({
         }
       }
 
-      const backdrop = await loadBackdropImage(theme.imageUrl);
+      const [backdrop, brandLogo] = await Promise.all([
+        loadBackdropImage(theme.imageUrl),
+        config.showBrandLogo ? loadBackdropImage(STARARZ_LOGO_URL) : Promise.resolve(null),
+      ]);
       if (cancelled) return;
 
       canvas.width = width;
@@ -191,12 +194,56 @@ export const CurrencyPosterCanvas: React.FC<CurrencyPosterCanvasProps> = ({
       ctx.font = `700 ${Math.max(20, Math.round(30 * scale))}px ${sansFont}`;
       ctx.fillText(changeLabel, padX, titleY + Math.round(12 * scale));
 
-      // 6. Hero Live Price (Massive Tabular Persian Numerals)
+      // 6. Transparent StarArz Brand Logo (mid-left focal area opposite hero price)
       const priceY = Math.round(height * (isVertical ? 0.44 : 0.49));
+      let reservedLeftWidth = Math.round(110 * scale);
+      if (config.showBrandLogo && brandLogo) {
+        const logoAspect = brandLogo.naturalWidth / Math.max(1, brandLogo.naturalHeight);
+        const logoW = Math.round((isVertical ? 148 : 196) * scale);
+        const logoH = Math.round(logoW / logoAspect);
+        const logoX = padX;
+        const logoY = Math.round(priceY - logoH / 2 + 8 * scale);
+        reservedLeftWidth = logoW + Math.round(36 * scale);
+
+        // Subtle radial lift behind transparent emblem so deep navy ring reads cleanly on dark backdrops
+        const radCx = logoX + logoW * 0.54;
+        const radCy = logoY + logoH * 0.5;
+        const lift = ctx.createRadialGradient(radCx, radCy, logoH * 0.08, radCx, radCy, logoW * 0.68);
+        lift.addColorStop(0, 'rgba(255, 255, 255, 0.15)');
+        lift.addColorStop(0.55, 'rgba(226, 232, 240, 0.05)');
+        lift.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = lift;
+        ctx.beginPath();
+        ctx.arc(radCx, radCy, logoW * 0.68, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+        ctx.shadowBlur = Math.round(16 * scale);
+        ctx.shadowOffsetY = Math.round(5 * scale);
+        ctx.drawImage(brandLogo, logoX, logoY, logoW, logoH);
+        ctx.restore();
+      } else {
+        ctx.direction = 'ltr';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.font = `700 ${Math.max(36, Math.round(64 * scale))}px ${monoFont}`;
+        ctx.fillText(currency.symbol, padX, priceY);
+      }
+
+      // 7. Hero Live Price (Massive Tabular Persian Numerals, auto-fit so it never touches logo)
       const priceText = formatToman(currency.priceToman);
       const digitCount = priceText.length;
-      const basePriceSize = digitCount >= 11 ? 82 : digitCount >= 9 ? 96 : 118;
-      const priceFontSize = Math.max(44, Math.round(basePriceSize * scale));
+      const basePriceSize = digitCount >= 12 ? 72 : digitCount >= 10 ? 86 : digitCount >= 8 ? 100 : 116;
+      let priceFontSize = Math.max(40, Math.round(basePriceSize * scale));
+      const maxPriceWidth = Math.max(220, width - padX * 2 - reservedLeftWidth);
+
+      ctx.font = `800 ${priceFontSize}px ${sansFont}`;
+      const measuredPriceWidth = ctx.measureText(priceText).width;
+      if (measuredPriceWidth > maxPriceWidth) {
+        priceFontSize = Math.max(36, Math.floor(priceFontSize * (maxPriceWidth / measuredPriceWidth)));
+      }
 
       ctx.save();
       ctx.direction = 'rtl';
@@ -218,15 +265,7 @@ export const CurrencyPosterCanvas: React.FC<CurrencyPosterCanvasProps> = ({
       ctx.font = `700 ${Math.max(20, Math.round(32 * scale))}px ${sansFont}`;
       ctx.fillText(currency.unitLabelFa, width - padX, priceY + Math.round(priceFontSize * 0.56));
 
-      // Subtle currency symbol mark on the opposite side of the price
-      ctx.direction = 'ltr';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-      ctx.font = `700 ${Math.max(36, Math.round(64 * scale))}px ${monoFont}`;
-      ctx.fillText(currency.symbol, padX, priceY);
-
-      // 7. Divider line above stats footer
+      // 8. Divider line above stats footer
       const dividerY = Math.round(height * (isVertical ? 0.72 : 0.74));
       ctx.beginPath();
       ctx.moveTo(padX, dividerY);
@@ -235,7 +274,7 @@ export const CurrencyPosterCanvas: React.FC<CurrencyPosterCanvasProps> = ({
       ctx.lineWidth = Math.max(1, 1.2 * scale);
       ctx.stroke();
 
-      // 8. Buy / Sell & 24h Range row
+      // 9. Buy / Sell & 24h Range row
       const statsY = Math.round(height * (isVertical ? 0.77 : 0.785));
       if (config.showBuySell) {
         ctx.direction = 'rtl';
@@ -263,7 +302,7 @@ export const CurrencyPosterCanvas: React.FC<CurrencyPosterCanvasProps> = ({
         );
       }
 
-      // 9. Footer: Jalali Timestamp + Brand Handle
+      // 10. Footer: Jalali Timestamp + Brand Handle
       const footerY = height - padY;
       const { dateFa, timeFa } = getTehranJalaliStamp();
 

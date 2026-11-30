@@ -155,8 +155,11 @@ download_persian_fonts() {
   if compgen -G "${INSTALL_DIR}/src/assets/images/poster_bg_crypto_*.jpg" >/dev/null 2>&1; then
     cp -f "${INSTALL_DIR}"/src/assets/images/poster_bg_crypto_*.jpg "${assets_dir}/base_poster_crypto.jpg"
   fi
+  if [[ -f "${INSTALL_DIR}/src/assets/images/stararz_logo.png" ]]; then
+    cp -f "${INSTALL_DIR}/src/assets/images/stararz_logo.png" "${assets_dir}/stararz_logo.png"
+  fi
 
-  log_ok "Fonts and base poster assets configured."
+  log_ok "Fonts, StarArz logo, and base poster assets configured."
 }
 
 configure_env() {
@@ -223,7 +226,29 @@ EOF
 
   systemctl daemon-reload
   systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
-  log_ok "Systemd service configured."
+
+  # Optional lightweight Mini App backend service (binds to 127.0.0.1:8080 for Nginx/Caddy HTTPS proxy)
+  cat > "/etc/systemd/system/${SERVICE_NAME}-miniapp.service" <<EOF
+[Unit]
+Description=StarArz Telegram Mini App Local HTTP Server (Proxy via HTTPS)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${BOT_DIR}
+EnvironmentFile=${ENV_FILE}
+ExecStart=${VENV_DIR}/bin/python ${BOT_DIR}/miniapp_server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  if grep -qE '^MINI_APP_URL="https://.+"$' "${ENV_FILE}" 2>/dev/null; then
+    systemctl enable --now "${SERVICE_NAME}-miniapp" >/dev/null 2>&1 || true
+  fi
+  log_ok "Systemd services configured."
 }
 
 install_cli_shortcut() {

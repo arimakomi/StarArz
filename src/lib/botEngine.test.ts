@@ -128,4 +128,68 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(readme.includes('StarArz'));
   assert.ok(readme.includes(STARARZ_QUICK_INSTALL_CMD));
   assert.ok(readme.includes('/setprivacy'));
+  assert.ok(readme.includes('stararz_logo.png'));
 });
+
+test('Bitpin market parser maps USDT, BTC, GRAM_IRT (TON), and PAXG directly in Toman', async () => {
+  const { applyBitpinRates } = await import('./marketSources');
+  const sampleTickers = [
+    { symbol: 'USDT_IRT', price: '299950', daily_change_price: 0.15, low: '299000', high: '301000' },
+    { symbol: 'BTC_IRT', price: '17729280078', daily_change_price: -2.42, low: '17700000000', high: '18444000000' },
+    { symbol: 'GRAM_IRT', price: '286152', daily_change_price: -1.64, low: '283452', high: '296350' },
+    { symbol: 'PAXG_IRT', price: '1096341444', daily_change_price: -1.42, low: '1087727901', high: '1123766032' },
+    { symbol: 'PAXG_USDT', price: '3630.87', daily_change_price: -0.88, low: '3597.47', high: '3690.78' },
+  ];
+
+  const res = applyBitpinRates(INITIAL_CURRENCIES, sampleTickers, '۲۰:۰۰');
+  assert.equal(res.usdtIrt, 299950);
+  assert.equal(res.paxgIrt, 1096341444);
+  assert.equal(res.rates.find((c) => c.code === 'USDT')?.priceToman, 299950);
+  assert.equal(res.rates.find((c) => c.code === 'BTC')?.priceToman, 17729280078);
+  assert.equal(res.rates.find((c) => c.code === 'TON')?.priceToman, 286152);
+  assert.equal(res.rates.find((c) => c.code === 'PAXG')?.priceToman, 1096341444);
+});
+
+test('TGJU parser converts Rial to Toman accurately, handles JPY/IQD/AMD/ons units, and respects dt direction', async () => {
+  const { applyTgjuRates, applyFallbackDerivedRates, buildMiniAppUrl } = await import('./marketSources');
+  const sampleTgju = {
+    current: {
+      price_dollar_rl: { p: '2,950,000', h: '3,000,000', l: '2,940,000', dp: '1.35', dt: 'low' },
+      price_jpy: { p: '1,870,140', h: '1,881,410', l: '1,868,820', dp: '1.56', dt: 'low' },
+      price_iqd: { p: '1,914', h: '1,924', l: '1,905', dp: '4.08', dt: 'high' },
+      geram18: { p: '257,853,000', h: '266,046,000', l: '257,387,000', dp: '3.18', dt: 'low' },
+      ons: { p: '3,638.06', h: '3,697.80', l: '3,609.41', dp: '0.16', dt: 'high' },
+    },
+  };
+
+  const res = applyTgjuRates(INITIAL_CURRENCIES, sampleTgju, '۲۰:۰۰');
+  assert.equal(res.usdToman, 295000);
+  assert.equal(res.rates.find((c) => c.code === 'USD')?.changePercent, -1.35);
+  assert.equal(res.rates.find((c) => c.code === 'JPY')?.priceToman, 1870);
+  assert.equal(res.rates.find((c) => c.code === 'IQD')?.priceToman, 19140);
+  assert.equal(res.rates.find((c) => c.code === 'IQD')?.changePercent, 4.08);
+  assert.equal(res.rates.find((c) => c.code === 'GOLD18')?.priceToman, 25785300);
+  assert.equal(res.rates.find((c) => c.code === 'XAU_OZ')?.priceToman, 3638);
+
+  // Fallback gold & fiat derivation from Bitpin PAXG_IRT + USDT_IRT when TGJU is unavailable
+  const fallback = applyFallbackDerivedRates(INITIAL_CURRENCIES, {
+    fxRatesPerUsd: { EUR: 0.91 },
+    anchorUsdToman: 299950,
+    paxgIrt: 1096341444,
+    paxgUsdt: 3630.87,
+    tgjuAvailable: false,
+    updatedAt: '۲۰:۰۵',
+  });
+  const derivedGold18 = fallback.find((c) => c.code === 'GOLD18')?.priceToman ?? 0;
+  assert.ok(derivedGold18 > 25_000_000 && derivedGold18 < 28_000_000);
+
+  // Mini App URL validator & query param merger
+  assert.equal(buildMiniAppUrl('http://insecure.ir'), null);
+  assert.equal(buildMiniAppUrl('https://your-domain.com/?mode=miniapp'), null);
+  assert.equal(
+    buildMiniAppUrl('https://starly.me/miniapp/?mode=miniapp', 'BTC'),
+    'https://starly.me/miniapp/?mode=miniapp&currency=BTC',
+  );
+  assert.ok(generatePosterPythonScript(DEFAULT_POSTER_CONFIG).includes('stararz_logo.png'));
+});
+

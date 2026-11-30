@@ -24,7 +24,7 @@ from typing import Optional, Tuple
 import arabic_reshaper
 import jdatetime
 from bidi.algorithm import get_display
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, features
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, features
 
 PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 HAS_RAQM = bool(features.check("raqm"))
@@ -35,6 +35,8 @@ DEFAULT_CHANNEL_HANDLE = "${safeHandle}"
 POSTER_HEADER_TITLE = "${safeTitle}"
 DEFAULT_FONT_BOLD = "fonts/${safeFont}"
 DEFAULT_FONT_REGULAR = "fonts/Vazirmatn-Regular.ttf"
+DEFAULT_LOGO_PATH = "assets/stararz_logo.png"
+SHOW_BRAND_LOGO = ${config.showBrandLogo ? 'True' : 'False'}
 
 
 @dataclass
@@ -178,6 +180,24 @@ def render_currency_poster(
     draw.text((tri_x + int(28 * scale), title_y + int(14 * scale)), f"{sign}{to_persian_digits(f'{abs(data.change_percent):.2f}')}%", font=font_meta_bold, fill=change_color, anchor="la")
 
     price_y = int(height * 0.48)
+    reserved_left = int(110 * scale)
+    logo_file = Path(DEFAULT_LOGO_PATH)
+    if SHOW_BRAND_LOGO and logo_file.exists():
+        logo = Image.open(logo_file).convert("RGBA")
+        logo_w = int(196 * scale)
+        logo_h = max(1, int(round(logo_w / (logo.width / max(1, logo.height)))))
+        logo_resized = logo.resize((logo_w, logo_h), Image.Resampling.LANCZOS)
+        logo_x, logo_y = pad_x, int(price_y - logo_h // 2 + 8 * scale)
+        overlay.alpha_composite(logo_resized, dest=(logo_x, logo_y))
+        draw = ImageDraw.Draw(overlay)
+        reserved_left = logo_w + int(36 * scale)
+
+    max_price_w = max(220, width - pad_x * 2 - reserved_left)
+    bbox = draw.textbbox((0, 0), price_text, font=font_price)
+    if (bbox[2] - bbox[0]) > max_price_w and (bbox[2] - bbox[0]) > 0:
+        fitted = max(34, int(int(base_price_size * scale) * (max_price_w / (bbox[2] - bbox[0]))))
+        font_price = load_font(font_bold_path, fitted)
+
     draw.text((width - pad_x + int(3 * scale), price_y + int(4 * scale)), price_text, font=font_price, fill=(0, 0, 0, 150), anchor="rm")
     draw.text((width - pad_x, price_y), price_text, font=font_price, fill=(255, 255, 255, 255), anchor="rm")
     draw_persian_text(draw, (width - pad_x, price_y + int(base_price_size * 0.58 * scale)), data.unit_label_fa, font=font_unit, fill=accent_rgba, anchor="ra")
@@ -285,6 +305,7 @@ from telegram.ext import (
     filters,
 )
 
+from market_fetcher import sync_live_market_data
 from poster_generator import CurrencyPosterData, format_toman, render_currency_poster
 
 load_dotenv()
@@ -344,6 +365,7 @@ def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -
 
 
 async def send_currency_poster(update: Update, context: ContextTypes.DEFAULT_TYPE, code: str, is_group: bool = False) -> None:
+    await sync_live_market_data(MARKET_DATA, force=False)
     data = MARKET_DATA.get(code)
     if not data or not update.effective_message or not update.effective_chat:
         return
@@ -403,7 +425,8 @@ async def post_init(app: Application) -> None:
     me = await app.bot.get_me()
     if me.username:
         BOT_HANDLE = f"@{me.username}"
-    logger.info("Bot handle detected from token: %s | MiniApp=%s", BOT_HANDLE, MINI_APP_ENABLED)
+    await sync_live_market_data(MARKET_DATA, force=True)
+    logger.info("Bot handle detected from token: %s | MiniApp=%s | Bitpin+TGJU synced", BOT_HANDLE, MINI_APP_ENABLED)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -658,14 +681,14 @@ ${STARARZ_QUICK_INSTALL_CMD}
 پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید تا منوی مدیریتی کامل (شروع، توقف، بروزرسانی از گیت‌هاب، تنظیم توکن، مشاهده لاگ زنده و تست پوستر Pillow) باز شود.
 
 ## امکانات اصلی
-- پشتیبانی از **۳۳ ارز و دارایی** (دلار، یورو، پوند، درهم، لیر، دلار کانادا و استرالیا، فرانک، یوان، ین، ریال عربستان، قطر و عمان، دینار کویت و عراق، روبل، کرون، روپیه، افغانی، درام ارمنستان، لاری گرجستان، منات آذربایجان، طلای ۱۸ و ۲۴ عیار، سکه امامی/نیم/ربع، انس جهانی طلا، تتر، بیت‌کوین، اتریوم، تون‌کوین و سولانا)
-- رندر خودکار پوستر فارسی کاملاً راست‌چین با کتابخانه **Pillow + HarfBuzz/Raqm** و فونت \`${config.fontFamilyName}\` در ابعاد \`${config.width}×${config.height}\`
+- قیمت لحظه‌ای واقعی رمزارزها و تتر مستقیم از **API رسمی بیت‌پین** (\`docs.bitpin.ir\`) و ارزهای بازار آزاد، طلا و سکه از **TGJU** (۳۸ ارز و دارایی)
+- رندر خودکار پوستر فارسی کاملاً راست‌چین با کتابخانه **Pillow + HarfBuzz/Raqm**، **لوگوی شفاف StarArz** (\`assets/stararz_logo.png\`) و فونت \`${config.fontFamilyName}\` در ابعاد \`${config.width}×${config.height}\`
 - **دریافت خودکار آیدی ربات (\`@username\`) از توکن تلگرام** بدون نیاز به تنظیم دستی
-- **مینی‌اپ تلگرام کاملاً دلبخواهی** (در صورت خالی گذاشتن \`MINI_APP_URL\` دکمه‌های وب‌اپ نمایش داده نمی‌شوند)
+- **مینی‌اپ تلگرام کاملاً دلبخواهی** همراه با سرور سبک \`miniapp_server.py\` برای اجرا پشت Nginx/Caddy روی دامنه HTTPS شما
 - فعال در گروه‌های تلگرام با تشخیص هوشمند نام ارز، دکمه کپی تک‌کلیکی (\`CopyTextButton\`) و ضداسپم
 
 ## تنظیمات BotFather
 1. دستور \`/setprivacy\` را بزنید و حالت را روی \`Disable\` بگذارید تا ربات در گروه‌ها پیام‌ها را بخواند.
-2. (اختیاری) اگر مینی‌اپ دارید، دستور \`/setmenubutton\` را بزنید و آدرس مینی‌اپ را ثبت کنید.
+2. (اختیاری) برای مینی‌اپ، \`miniapp_server.py\` را پشت HTTPS (پورت \`8080\`) قرار دهید و آدرس \`https://...\` را در منوی \`stararz\` ثبت کنید.
 `;
 }

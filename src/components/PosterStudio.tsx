@@ -269,6 +269,7 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
           {/* Element Visibility Toggles */}
           <div className="grid grid-cols-2 gap-2 pt-1">
             {[
+              { key: 'showBrandLogo' as const, label: 'نمایش لوگو روی پوستر' },
               { key: 'showBuySell' as const, label: 'نمایش نرخ خرید و فروش' },
               { key: 'showHighLow' as const, label: 'نمایش کف و سقف روزانه' },
               { key: 'showJalaliTime' as const, label: 'تاریخ شمسی و ساعت' },

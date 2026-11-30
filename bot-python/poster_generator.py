@@ -1,6 +1,6 @@
 """
-poster_generator.py — رندر پوستر قیمت لحظه‌ای ارز با Pillow (PIL) و فونت فارسی
-پشتیبانی هوشمند از HarfBuzz/Raqm (بدون معکوس شدن حروف فارسی!) و Fallback خودکار برای سیستم‌های بدون libraqm.
+poster_generator.py — رندر پوستر قیمت لحظه‌ای ارز با Pillow (PIL)، فونت فارسی راست‌چین و لوگوی شفاف StarArz
+پشتیبانی هوشمند از HarfBuzz/Raqm (بدون معکوس شدن حروف فارسی!) + قرارگیری خودکار لوگوی بدون بک‌گراند.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Optional, Tuple
 import arabic_reshaper
 import jdatetime
 from bidi.algorithm import get_display
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, features
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, features
 
 PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 HAS_RAQM = bool(features.check("raqm"))
@@ -24,6 +24,7 @@ DEFAULT_CHANNEL_HANDLE = "@StarArzBot"
 POSTER_HEADER_TITLE = "نرخ لحظه‌ای بازار آزاد"
 DEFAULT_FONT_BOLD = "fonts/Vazirmatn-Bold.ttf"
 DEFAULT_FONT_REGULAR = "fonts/Vazirmatn-Regular.ttf"
+DEFAULT_LOGO_PATH = "assets/stararz_logo.png"
 
 
 @dataclass
@@ -59,8 +60,7 @@ def draw_persian_text(
 ) -> None:
     """
     رندر صحیح و راست‌به‌چپ متن فارسی:
-    - اگر libraqm/HarfBuzz در Pillow فعال باشد، متن یونیکد اصلی با direction="rtl" رندر می‌شود
-      (تا حروف دوبار برعکس نشوند).
+    - اگر libraqm/HarfBuzz در Pillow فعال باشد، متن یونیکد اصلی با direction="rtl" رندر می‌شود.
     - در غیر این صورت، با arabic_reshaper و python-bidi حروف‌چینی می‌شود.
     """
     if HAS_RAQM:
@@ -91,6 +91,21 @@ def load_font(font_path: str | Path, size: int) -> ImageFont.FreeTypeFont | Imag
     return ImageFont.load_default()
 
 
+def resolve_logo_file(logo_path: Optional[str | Path]) -> Optional[Path]:
+    candidates = []
+    if logo_path:
+        candidates.append(Path(logo_path))
+    script_dir = Path(__file__).resolve().parent
+    candidates.extend([
+        script_dir / "assets" / "stararz_logo.png",
+        script_dir.parent / "src" / "assets" / "images" / "stararz_logo.png",
+    ])
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return None
+
+
 def prepare_base_poster(
     base_image_path: Optional[str | Path],
     size: Tuple[int, int] = (DEFAULT_WIDTH, DEFAULT_HEIGHT),
@@ -101,10 +116,8 @@ def prepare_base_poster(
     if base_image_path and Path(base_image_path).exists():
         raw = Image.open(base_image_path).convert("RGBA")
         canvas = ImageOps.fit(raw, (width, height), method=Image.Resampling.LANCZOS)
-        canvas = ImageEnhance.Brightness(canvas).enhance(0.82)
-        return canvas
+        return ImageEnhance.Brightness(canvas).enhance(0.82)
 
-    # پس‌زمینه معماری لوکس در صورت نبود فایل پوستر پایه
     canvas = Image.new("RGBA", (width, height), (10, 15, 26, 255))
     draw = ImageDraw.Draw(canvas)
     ar, ag, ab, _ = hex_to_rgba(accent_hex, 255)
@@ -117,6 +130,49 @@ def prepare_base_poster(
     return canvas
 
 
+def composite_brand_logo(
+    overlay: Image.Image,
+    logo_file: Path,
+    pad_x: int,
+    price_y: int,
+    scale: float,
+    is_vertical: bool,
+) -> int:
+    """قرارگیری لوگوی شفاف StarArz روی پوستر با هاله نرم پشت حلقه سرمه‌ای؛ عرض رزرو شده را برمی‌گرداند."""
+    logo = Image.open(logo_file).convert("RGBA")
+    target_w = int((148 if is_vertical else 196) * scale)
+    aspect = logo.width / max(1, logo.height)
+    target_h = max(1, int(round(target_w / aspect)))
+    logo_resized = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+    logo_x = pad_x
+    logo_y = int(price_y - target_h // 2 + 8 * scale)
+
+    # هاله بسیار ظریف و نرم زیر لوگو (بدون کادر) تا حلقه سرمه‌ای روی پس‌زمینه تیره شفاف بماند
+    glow_size = int(target_w * 1.45)
+    glow = Image.new("RGBA", (glow_size, glow_size), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse(
+        [(int(glow_size * 0.2), int(glow_size * 0.2)), (int(glow_size * 0.8), int(glow_size * 0.8))],
+        fill=(226, 232, 240, 34),
+    )
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=max(8, int(26 * scale))))
+    gx = logo_x + target_w // 2 - glow_size // 2
+    gy = logo_y + target_h // 2 - glow_size // 2
+    overlay.alpha_composite(glow, dest=(max(0, gx), max(0, gy)))
+
+    # سایه نرم زیر لوگو
+    shadow_alpha = logo_resized.getchannel("A")
+    shadow = Image.new("RGBA", logo_resized.size, (0, 0, 0, 110))
+    shadow.putalpha(shadow_alpha.point(lambda a: int(a * 0.45)))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(2, int(6 * scale))))
+    overlay.alpha_composite(shadow, dest=(logo_x, logo_y + int(5 * scale)))
+
+    # ترکیب نهایی لوگوی شفاف
+    overlay.alpha_composite(logo_resized, dest=(logo_x, logo_y))
+    return target_w + int(36 * scale)
+
+
 def render_currency_poster(
     data: CurrencyPosterData,
     base_image_path: Optional[str | Path] = None,
@@ -126,15 +182,18 @@ def render_currency_poster(
     font_regular_path: str | Path = DEFAULT_FONT_REGULAR,
     channel_handle: str = DEFAULT_CHANNEL_HANDLE,
     image_format: str = "JPEG",
+    logo_path: Optional[str | Path] = DEFAULT_LOGO_PATH,
+    show_logo: bool = True,
 ) -> bytes:
     """
-    پوستر پایه را با ابعاد مشخص دریافت کرده، قیمت لحظه‌ای ارز را با فونت فارسی راست‌چین
+    پوستر پایه را با ابعاد مشخص دریافت کرده، لوگوی شفاف StarArz و قیمت لحظه‌ای ارز را با فونت فارسی راست‌چین
     روی آن رندر می‌کند و خروجی سریع (JPEG بهینه یا PNG) برای ارسال فوری در تلگرام تولید می‌کند.
     """
     width, height = size
     scale = min(width / 1200.0, height / 675.0)
     pad_x = int(width * 0.068)
     pad_y = int(height * 0.082)
+    is_vertical = height >= width
 
     img = prepare_base_poster(base_image_path, size=size, accent_hex=data.accent_hex)
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -143,7 +202,6 @@ def render_currency_poster(
     accent_rgba = hex_to_rgba(data.accent_hex, 255)
     accent_soft = hex_to_rgba(data.accent_hex, 42)
 
-    # لایه اسکریم ملایم و کادر مویی (Hairline Frame)
     draw.rectangle([(0, 0), (width, height)], fill=(6, 10, 18, 96))
     inset = int(24 * scale)
     draw.rounded_rectangle(
@@ -152,7 +210,6 @@ def render_currency_poster(
         outline=(255, 255, 255, 44),
         width=max(1, int(2 * scale)),
     )
-    # خط تاکیدی باریک بالای سمت راست (راست‌چین)
     draw.line(
         [(width - pad_x, inset), (width - pad_x - int(150 * scale), inset)],
         fill=accent_rgba,
@@ -165,11 +222,6 @@ def render_currency_poster(
     font_unit = load_font(font_regular_path, max(22, int(34 * scale)))
     font_meta = load_font(font_regular_path, max(18, int(24 * scale)))
     font_meta_bold = load_font(font_bold_path, max(20, int(28 * scale)))
-
-    # تنظیم هوشمند سایز عدد قیمت برای اعداد بزرگ (مثل بیت‌کوین یا سکه)
-    price_text = format_toman(data.price_toman)
-    base_price_size = 78 if len(price_text) >= 11 else (94 if len(price_text) >= 9 else 116)
-    font_price = load_font(font_bold_path, max(46, int(base_price_size * scale)))
 
     # هدر بالا: راست (عنوان مرجع فارسی) | چپ (کد و نام انگلیسی)
     draw_persian_text(
@@ -189,7 +241,7 @@ def render_currency_poster(
     )
 
     # ردیف عنوان فارسی ارز (راست) + نشانگر درصد تغییر (چپ)
-    title_y = int(height * 0.20)
+    title_y = int(height * (0.19 if is_vertical else 0.20))
     draw_persian_text(
         draw,
         (width - pad_x, title_y),
@@ -199,7 +251,6 @@ def render_currency_poster(
         anchor="ra",
     )
 
-    # درصد تغییر ۲۴ ساعته با مثلث برداری (بدون وابستگی به گلیف فونت)
     is_up = data.change_percent >= 0
     change_color = (52, 211, 153, 255) if is_up else (248, 113, 113, 255)
     tri_x = pad_x
@@ -220,8 +271,44 @@ def render_currency_poster(
         anchor="la",
     )
 
-    # قیمت اصلی (راست‌چین با سایه نرم و واحد پول زیر آن)
-    price_y = int(height * 0.48)
+    # لوگوی شفاف StarArz در سمت چپ (مقابل قیمت اصلی)
+    price_y = int(height * (0.44 if is_vertical else 0.48))
+    resolved_logo = resolve_logo_file(logo_path) if show_logo else None
+    if resolved_logo:
+        reserved_left = composite_brand_logo(overlay, resolved_logo, pad_x, price_y, scale, is_vertical)
+        draw = ImageDraw.Draw(overlay)
+    else:
+        badge_w = int(170 * scale)
+        badge_h = int(74 * scale)
+        badge_y = price_y - badge_h // 2
+        draw.rounded_rectangle(
+            [(pad_x, badge_y), (pad_x + badge_w, badge_y + badge_h)],
+            radius=int(14 * scale),
+            fill=accent_soft,
+            outline=hex_to_rgba(data.accent_hex, 120),
+            width=max(1, int(1.5 * scale)),
+        )
+        draw.text(
+            (pad_x + badge_w // 2, price_y),
+            data.code,
+            font=font_meta_bold,
+            fill=(248, 250, 252, 240),
+            anchor="mm",
+        )
+        reserved_left = badge_w + int(32 * scale)
+
+    # قیمت اصلی با تنظیم خودکار اندازه فونت تا هرگز با لوگوی سمت چپ تداخل نکند
+    price_text = format_toman(data.price_toman)
+    base_price_size = 72 if len(price_text) >= 12 else (86 if len(price_text) >= 10 else (100 if len(price_text) >= 8 else 116))
+    price_font_px = max(40, int(base_price_size * scale))
+    max_price_width = max(220, width - pad_x * 2 - reserved_left)
+    font_price = load_font(font_bold_path, price_font_px)
+    bbox = draw.textbbox((0, 0), price_text, font=font_price)
+    text_w = bbox[2] - bbox[0]
+    if text_w > max_price_width and text_w > 0:
+        price_font_px = max(34, int(price_font_px * (max_price_width / text_w)))
+        font_price = load_font(font_bold_path, price_font_px)
+
     draw.text(
         (width - pad_x + int(3 * scale), price_y + int(4 * scale)),
         price_text,
@@ -238,41 +325,21 @@ def render_currency_poster(
     )
     draw_persian_text(
         draw,
-        (width - pad_x, price_y + int(base_price_size * 0.58 * scale)),
+        (width - pad_x, price_y + int(price_font_px * 0.58)),
         data.unit_label_fa,
         font=font_unit,
         fill=accent_rgba,
         anchor="ra",
     )
 
-    # نشان نماد ارز در سمت چپ قیمت (با کادر ظریف)
-    badge_w = int(170 * scale)
-    badge_h = int(74 * scale)
-    badge_y = price_y - badge_h // 2
-    draw.rounded_rectangle(
-        [(pad_x, badge_y), (pad_x + badge_w, badge_y + badge_h)],
-        radius=int(14 * scale),
-        fill=accent_soft,
-        outline=hex_to_rgba(data.accent_hex, 120),
-        width=max(1, int(1.5 * scale)),
-    )
-    draw.text(
-        (pad_x + badge_w // 2, price_y),
-        data.code,
-        font=font_meta_bold,
-        fill=(248, 250, 252, 240),
-        anchor="mm",
-    )
-
     # خط جداکننده افقی
-    divider_y = int(height * 0.73)
+    divider_y = int(height * (0.72 if is_vertical else 0.73))
     draw.line(
         [(pad_x, divider_y), (width - pad_x, divider_y)],
         fill=(255, 255, 255, 42),
         width=max(1, int(1.5 * scale)),
     )
 
-    # ردیف آمار خرید، فروش و بازه امروز (کاملاً راست‌چین و مرتب)
     stats_y = int(height * 0.775)
     buy_sell_text = f"خرید: {format_toman(data.buy_toman)}   |   فروش: {format_toman(data.sell_toman)}"
     range_text = f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}"
@@ -287,14 +354,13 @@ def render_currency_poster(
     )
     draw_persian_text(
         draw,
-        (pad_x, stats_y),
+        (width - pad_x if is_vertical else pad_x, stats_y + int(44 * scale) if is_vertical else stats_y),
         range_text,
         font=font_meta,
         fill=(148, 163, 184, 238),
-        anchor="la",
+        anchor="ra" if is_vertical else "la",
     )
 
-    # فوتر پایین: تاریخ شمسی (راست) | آیدی ربات (چپ)
     footer_y = height - pad_y
     now_jalali = jdatetime.datetime.now()
     jalali_stamp = to_persian_digits(now_jalali.strftime("%Y/%m/%d  ·  ساعت %H:%M"))
@@ -327,7 +393,6 @@ def render_currency_poster(
         final_img.save(buffer, format="PNG", optimize=True)
 
     img_bytes = buffer.getvalue()
-
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(output_path).write_bytes(img_bytes)
@@ -340,12 +405,12 @@ if __name__ == "__main__":
         code="USD",
         name_fa="دلار آمریکا",
         name_en="US Dollar",
-        price_toman=82450,
-        buy_toman=82100,
-        sell_toman=82650,
-        change_percent=1.24,
-        high_24h=82800,
-        low_24h=81350,
+        price_toman=295000,
+        buy_toman=293800,
+        sell_toman=296200,
+        change_percent=-1.35,
+        high_24h=300000,
+        low_24h=295000,
     )
     render_currency_poster(
         sample,
@@ -353,4 +418,4 @@ if __name__ == "__main__":
         output_path="output/usd_poster.png",
         image_format="PNG",
     )
-    print(f"پوستر تست با موفقیت در output/usd_poster.png ذخیره شد (raqm={HAS_RAQM}).")
+    print(f"پوستر تست با لوگوی StarArz در output/usd_poster.png ذخیره شد (raqm={HAS_RAQM}).")

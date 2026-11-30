@@ -20,6 +20,7 @@ import {
   GroupBotSettings,
   INITIAL_CURRENCIES,
   PosterConfig,
+  STARARZ_LOGO_URL,
   formatPercentFa,
   formatToman,
 } from './lib/currencyData';
@@ -75,7 +76,7 @@ export default function App() {
   const [miniAppModalOpen, setMiniAppModalOpen] = useState<boolean>(false);
 
   const [currencies, setCurrencies] = useState<CurrencyRate[]>(INITIAL_CURRENCIES);
-  const [syncSource, setSyncSource] = useState<'live_fx' | 'baseline'>('baseline');
+  const [syncSource, setSyncSource] = useState<'live_market' | 'live_fx' | 'baseline'>('baseline');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [selectedStudioCurrency, setSelectedStudioCurrency] = useState<string>('USD');
   const [posterConfig, setPosterConfig] = useState<PosterConfig>(DEFAULT_POSTER_CONFIG);
@@ -97,7 +98,7 @@ export default function App() {
         if (active && ratesRes.ok) {
           const data = (await ratesRes.json()) as {
             rates?: CurrencyRate[];
-            source?: 'live_fx' | 'baseline';
+            source?: 'live_market' | 'live_fx' | 'baseline';
           };
           if (data.rates && data.rates.length > 0) {
             setCurrencies(data.rates);
@@ -137,7 +138,7 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as {
           rates?: CurrencyRate[];
-          source?: 'live_fx' | 'baseline';
+          source?: 'live_market' | 'live_fx' | 'baseline';
         };
         if (data.rates && data.rates.length > 0) {
           setCurrencies(data.rates);
@@ -178,6 +179,8 @@ export default function App() {
         posterConfig={posterConfig}
         initialCurrencyCode={urlCurrency}
         standalone
+        isRefreshing={isRefreshing}
+        onRefreshRates={handleRefreshRates}
       />
     );
   }
@@ -189,7 +192,12 @@ export default function App() {
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       {/* Desktop Sidebar Navigation (256px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-l border-slate-200">
-        <div className="h-16 px-5 flex items-center border-b border-slate-200">
+        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-200">
+          <img
+            src={STARARZ_LOGO_URL}
+            alt="StarArz"
+            className="w-8 h-6 object-contain shrink-0"
+          />
           <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
             ارزنگار
           </span>
@@ -396,6 +404,8 @@ export default function App() {
               currencies={currencies}
               posterConfig={posterConfig}
               initialCurrencyCode={selectedStudioCurrency}
+              isRefreshing={isRefreshing}
+              onRefreshRates={handleRefreshRates}
               onClose={() => setMiniAppModalOpen(false)}
               onSendToChat={() => {
                 setMiniAppModalOpen(false);

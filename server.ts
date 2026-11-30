@@ -14,6 +14,13 @@ import {
   getTehranJalaliStamp,
 } from './src/lib/currencyData';
 import { buildCurrencyCaption, detectCurrencyFromMessage } from './src/lib/botEngine';
+import {
+  MarketSyncStatus,
+  applyBitpinRates,
+  applyFallbackDerivedRates,
+  applyTgjuRates,
+  buildMiniAppUrl,
+} from './src/lib/marketSources';
 
 dotenv.config();
 
@@ -22,66 +29,126 @@ const __dirname = path.dirname(__filename);
 const PORT = 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// In-memory live rate state hydrated from initial baseline and synced with open FX API
+// Hardcoded public allowlisted endpoints (zero SSRF risk)
+const BITPIN_TICKERS_URL = 'https://api.bitpin.ir/api/v1/mkt/tickers/';
+const BITPIN_MARKETS_URL = 'https://api.bitpin.ir/v1/mkt/markets/';
+const TGJU_PRIMARY_URL = 'https://call.tgju.org/ajax.json';
+const TGJU_FALLBACK_URL = 'https://call1.tgju.org/ajax.json';
+const OPEN_FX_URL = 'https://open.er-api.com/v6/latest/USD';
+
 let cachedRates: CurrencyRate[] = INITIAL_CURRENCIES.map((item) => ({ ...item }));
 let lastMarketSyncIso = new Date().toISOString();
-let syncSource: 'live_fx' | 'baseline' = 'baseline';
+let lastSyncMs = 0;
+let syncSource: 'live_market' | 'live_fx' | 'baseline' = 'baseline';
+let syncDetails: MarketSyncStatus = { bitpin: false, tgju: false, fx: false };
+let inFlightSync: Promise<{
+  rates: CurrencyRate[];
+  source: 'live_market' | 'live_fx' | 'baseline';
+  sources: MarketSyncStatus;
+  syncedAt: string;
+}> | null = null;
 
-async function syncLiveCrossRates(): Promise<{ rates: CurrencyRate[]; source: 'live_fx' | 'baseline'; syncedAt: string }> {
-  const { timeFa } = getTehranJalaliStamp();
-  const usdBase = cachedRates.find((c) => c.code === 'USD')?.priceToman ?? 82450;
-
+async function fetchJsonWithTimeout(url: string, timeoutMs = 5500): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3800);
-    // Hardcoded public FX allowlist URL (no user-supplied URLs)
-    const response = await fetch('https://open.er-api.com/v6/latest/USD', {
+    const response = await fetch(url, {
       signal: controller.signal,
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'StarArz/2.0',
+      },
     });
-    clearTimeout(timeout);
-
-    if (response.ok) {
-      const json = (await response.json()) as { result?: string; rates?: Record<string, number> };
-      if (json.result === 'success' && json.rates) {
-        const fx = json.rates;
-        const nonFiatCodes = new Set([
-          'USD', 'USDT', 'BTC', 'ETH', 'TON', 'SOL',
-          'GOLD18', 'GOLD24', 'COIN_EMAMI', 'COIN_HALF', 'COIN_QUARTER', 'XAU_OZ',
-        ]);
-        cachedRates = cachedRates.map((item) => {
-          if (nonFiatCodes.has(item.code)) {
-            return { ...item, updatedAt: timeFa };
-          }
-          const unitsPerUsd = fx[item.code];
-          if (typeof unitsPerUsd === 'number' && unitsPerUsd > 0) {
-            const multiplier = item.code === 'IQD' || item.code === 'AMD' ? 100 : 1;
-            const derivedToman = Math.max(10, Math.round(((usdBase / unitsPerUsd) * multiplier) / 5) * 5);
-            const spread = Math.max(10, Math.round((derivedToman * 0.005) / 5) * 5);
-            return {
-              ...item,
-              priceToman: derivedToman,
-              buyToman: Math.max(1, derivedToman - spread),
-              sellToman: derivedToman + spread,
-              high24h: Math.max(item.high24h, derivedToman + spread * 2),
-              low24h: Math.min(item.low24h, Math.max(1, derivedToman - spread * 2)),
-              updatedAt: timeFa,
-            };
-          }
-          return { ...item, updatedAt: timeFa };
-        });
-        syncSource = 'live_fx';
-        lastMarketSyncIso = new Date().toISOString();
-        return { rates: cachedRates, source: syncSource, syncedAt: lastMarketSyncIso };
-      }
-    }
+    if (!response.ok) return null;
+    return await response.json();
   } catch {
-    // Graceful deterministic fallback in offline/hermetic environments
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  cachedRates = cachedRates.map((item) => ({ ...item, updatedAt: timeFa }));
-  lastMarketSyncIso = new Date().toISOString();
-  return { rates: cachedRates, source: syncSource, syncedAt: lastMarketSyncIso };
+async function syncLiveMarketRates(force = false): Promise<{
+  rates: CurrencyRate[];
+  source: 'live_market' | 'live_fx' | 'baseline';
+  sources: MarketSyncStatus;
+  syncedAt: string;
+}> {
+  if (!force && lastSyncMs > 0 && Date.now() - lastSyncMs < 60_000) {
+    return {
+      rates: cachedRates,
+      source: syncSource,
+      sources: syncDetails,
+      syncedAt: lastMarketSyncIso,
+    };
+  }
+  if (inFlightSync) return inFlightSync;
+
+  inFlightSync = (async () => {
+    const { timeFa } = getTehranJalaliStamp();
+    let workingRates = cachedRates.map((item) => ({ ...item }));
+
+    // Fetch Bitpin (crypto + USDT + PAXG) and TGJU (Iran fiat, gold, coins) in parallel
+    const [bitpinTickers, tgjuPrimary] = await Promise.all([
+      fetchJsonWithTimeout(BITPIN_TICKERS_URL, 6000),
+      fetchJsonWithTimeout(TGJU_PRIMARY_URL, 6500),
+    ]);
+
+    const bitpinData = bitpinTickers ?? (await fetchJsonWithTimeout(BITPIN_MARKETS_URL, 6000));
+    const tgjuData = tgjuPrimary ?? (await fetchJsonWithTimeout(TGJU_FALLBACK_URL, 6000));
+
+    let bitpinOk = false;
+    let tgjuOk = false;
+    let fxOk = false;
+
+    const bpResult = applyBitpinRates(workingRates, bitpinData, timeFa);
+    if (bpResult.updatedCount > 0) {
+      workingRates = bpResult.rates;
+      bitpinOk = true;
+    }
+
+    const tgResult = applyTgjuRates(workingRates, tgjuData, timeFa);
+    if (tgResult.updatedCount > 0) {
+      workingRates = tgResult.rates;
+      tgjuOk = true;
+    }
+
+    // Fallback cross-rates anchored to Bitpin USDT_IRT / PAXG_IRT if TGJU is unreachable
+    if (!tgjuOk) {
+      const fxJson = (await fetchJsonWithTimeout(OPEN_FX_URL, 4500)) as {
+        result?: string;
+        rates?: Record<string, number>;
+      } | null;
+      const fxRates = fxJson?.result === 'success' ? fxJson.rates ?? null : null;
+      if (fxRates) fxOk = true;
+
+      workingRates = applyFallbackDerivedRates(workingRates, {
+        fxRatesPerUsd: fxRates,
+        anchorUsdToman: bpResult.usdtIrt,
+        paxgIrt: bpResult.paxgIrt,
+        paxgUsdt: bpResult.paxgUsdt,
+        tgjuAvailable: false,
+        updatedAt: timeFa,
+      });
+    }
+
+    cachedRates = workingRates;
+    syncDetails = { bitpin: bitpinOk, tgju: tgjuOk, fx: fxOk };
+    syncSource = bitpinOk || tgjuOk ? 'live_market' : fxOk ? 'live_fx' : 'baseline';
+    lastMarketSyncIso = new Date().toISOString();
+    lastSyncMs = Date.now();
+
+    return {
+      rates: cachedRates,
+      source: syncSource,
+      sources: syncDetails,
+      syncedAt: lastMarketSyncIso,
+    };
+  })().finally(() => {
+    inFlightSync = null;
+  });
+
+  return inFlightSync;
 }
 
 function verifyTelegramSecret(headerValue: string | undefined, expectedSecret: string): boolean {
@@ -107,25 +174,26 @@ async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '512kb' }));
 
-  app.get('/api/rates', (_req: Request, res: Response) => {
-    res.json({
-      rates: cachedRates,
-      source: syncSource,
-      syncedAt: lastMarketSyncIso,
-    });
+  // Warm live Bitpin + TGJU cache immediately in background
+  void syncLiveMarketRates(true);
+
+  app.get('/api/rates', async (_req: Request, res: Response) => {
+    const result = await syncLiveMarketRates(false);
+    res.json(result);
   });
 
   app.post('/api/rates/refresh', async (_req: Request, res: Response) => {
-    const result = await syncLiveCrossRates();
+    const result = await syncLiveMarketRates(true);
     res.json(result);
   });
 
   app.get('/api/bot/status', (_req: Request, res: Response) => {
     const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+    const resolvedMiniApp = appUrl ? buildMiniAppUrl(`${appUrl}/?mode=miniapp`) : null;
     res.json({
       tokenConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
       webhookProtected: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET),
-      miniAppUrl: appUrl ? `${appUrl}/?mode=miniapp` : '/?mode=miniapp',
+      miniAppUrl: resolvedMiniApp || '/?mode=miniapp',
       webhookPath: '/api/telegram/webhook',
     });
   });

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, Copy, Send, X } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, RefreshCw, Send, Share2, X } from 'lucide-react';
 import {
   CurrencyRate,
   PosterConfig,
+  STARARZ_LOGO_URL,
   formatPercentFa,
   formatToman,
   toPersianDigits,
@@ -15,18 +16,30 @@ interface TelegramMiniAppProps {
   posterConfig: PosterConfig;
   initialCurrencyCode?: string;
   standalone?: boolean;
+  isRefreshing?: boolean;
+  onRefreshRates?: () => void;
   onClose?: () => void;
   onSendToChat?: (payload: { currencyCode: string; summary: string }) => void;
 }
 
 interface TelegramWebAppGlobal {
+  initData?: string;
+  initDataUnsafe?: { query_id?: string; user?: { id?: number } };
   ready?: () => void;
   expand?: () => void;
+  close?: () => void;
   sendData?: (data: string) => void;
+  switchInlineQuery?: (query: string, chooseChatTypes?: string[]) => void;
+  setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
   HapticFeedback?: {
     impactOccurred?: (style: 'light' | 'medium' | 'heavy') => void;
     notificationOccurred?: (type: 'success' | 'warning' | 'error') => void;
   };
+}
+
+function getTelegramWebApp(): TelegramWebAppGlobal | undefined {
+  return (window as unknown as { Telegram?: { WebApp?: TelegramWebAppGlobal } }).Telegram?.WebApp;
 }
 
 export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
@@ -34,26 +47,40 @@ export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
   posterConfig,
   initialCurrencyCode = 'USD',
   standalone = false,
+  isRefreshing = false,
+  onRefreshRates,
   onClose,
   onSendToChat,
 }) => {
-  const [selectedCode, setSelectedCode] = useState<string>(initialCurrencyCode);
+  const safeInitial = useMemo(() => {
+    const upper = initialCurrencyCode.toUpperCase();
+    return currencies.some((c) => c.code === upper) ? upper : (currencies[0]?.code ?? 'USD');
+  }, [currencies, initialCurrencyCode]);
+
+  const [selectedCode, setSelectedCode] = useState<string>(safeInitial);
   const [amountInput, setAmountInput] = useState<string>('100');
-  const [fromCode, setFromCode] = useState<string>(initialCurrencyCode);
+  const [fromCode, setFromCode] = useState<string>(safeInitial);
   const [toCode, setToCode] = useState<string>('IRT');
   const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    setSelectedCode(initialCurrencyCode);
-    setFromCode(initialCurrencyCode);
-  }, [initialCurrencyCode]);
+    setSelectedCode(safeInitial);
+    setFromCode(safeInitial);
+  }, [safeInitial]);
 
   useEffect(() => {
     if (!standalone) return;
-    const tg = (window as unknown as { Telegram?: { WebApp?: TelegramWebAppGlobal } }).Telegram?.WebApp;
+    const tg = getTelegramWebApp();
     if (tg) {
-      tg.ready?.();
-      tg.expand?.();
+      try {
+        tg.ready?.();
+        tg.expand?.();
+        tg.setHeaderColor?.('#ffffff');
+        tg.setBackgroundColor?.('#f8fafc');
+      } catch {
+        // Safe fallback on older Telegram WebViews
+      }
     }
   }, [standalone]);
 
@@ -76,6 +103,14 @@ export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
     [numericAmount, fromCode, toCode, currencies],
   );
 
+  if (!activeCurrency) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
+        در حال بارگذاری نرخ‌های زنده بازار...
+      </div>
+    );
+  }
+
   const formattedConversionResult =
     toCode === 'IRT'
       ? `${formatToman(conversion.result)} تومان`
@@ -88,18 +123,35 @@ export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
     setToCode(fromCode);
   };
 
-  const handleCopyRate = async () => {
-    const text = `${activeCurrency.nameFa}: ${formatToman(activeCurrency.priceToman)} ${activeCurrency.unitLabelFa}`;
+  const copyTextSafely = async (text: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(text);
+      return true;
     } catch {
-      // ignore clipboard errors in restricted frames
+      try {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        return true;
+      } catch {
+        return false;
+      }
     }
+  };
+
+  const handleCopyRate = async () => {
+    const text = `${activeCurrency.nameFa}: ${formatToman(activeCurrency.priceToman)} ${activeCurrency.unitLabelFa}`;
+    await copyTextSafely(text);
     setCopiedNotice(true);
     setTimeout(() => setCopiedNotice(false), 1800);
   };
 
-  const handleMainAction = () => {
+  const handleMainAction = async () => {
     const summary = formatConversionSummary(
       numericAmount,
       fromCode,
@@ -108,19 +160,46 @@ export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
       currencies,
     );
 
-    const tg = (window as unknown as { Telegram?: { WebApp?: TelegramWebAppGlobal } }).Telegram?.WebApp;
-    if (standalone && tg?.sendData) {
-      tg.HapticFeedback?.notificationOccurred?.('success');
-      tg.sendData(JSON.stringify({ currency: activeCurrency.code, summary }));
-      return;
-    }
-
     if (onSendToChat) {
       onSendToChat({
         currencyCode: activeCurrency.code,
         summary,
       });
+      return;
     }
+
+    const tg = getTelegramWebApp();
+    // Telegram WebApp sendData ONLY works when opened via a ReplyKeyboard web_app button
+    // (where initDataUnsafe.query_id is NOT set). In Inline/Menu mode, copy & show confirmation cleanly.
+    const openedFromKeyboard = Boolean(standalone && tg?.sendData && tg.initData && !tg.initDataUnsafe?.query_id);
+    if (openedFromKeyboard && tg?.sendData) {
+      try {
+        tg.HapticFeedback?.notificationOccurred?.('success');
+        tg.sendData(JSON.stringify({ currency: activeCurrency.code, summary }));
+        return;
+      } catch {
+        // Fall through to clipboard + inline share
+      }
+    }
+
+    const shareLine = `${activeCurrency.nameFa}: ${formatToman(activeCurrency.priceToman)} ${activeCurrency.unitLabelFa}\n${summary}`;
+    await copyTextSafely(shareLine);
+    tg?.HapticFeedback?.notificationOccurred?.('success');
+    setActionFeedback('نرخ و نتیجه تبدیل کپی شد؛ آماده ارسال در چت یا گروه.');
+    setTimeout(() => setActionFeedback(null), 3200);
+  };
+
+  const handleInlineShare = () => {
+    const tg = getTelegramWebApp();
+    if (tg?.switchInlineQuery) {
+      try {
+        tg.switchInlineQuery(activeCurrency.nameFa, ['users', 'groups', 'channels']);
+        return;
+      } catch {
+        // ignore if unsupported
+      }
+    }
+    void handleCopyRate();
   };
 
   return (
@@ -131,23 +210,43 @@ export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
       }`}
     >
       {/* Native Telegram Mini App Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-white border-b border-slate-200 shrink-0">
-        <div className="min-w-0">
-          <h3 className="text-sm font-bold text-slate-900 truncate">مینی‌اپ نرخ‌سنج ارزنگار</h3>
-          <p className="text-[11px] text-slate-500 truncate">
-            {posterConfig.channelHandle} · Telegram Mini App
-          </p>
+      <div className="flex items-center justify-between gap-2 px-4 py-3 bg-white border-b border-slate-200 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src={STARARZ_LOGO_URL}
+            alt="StarArz"
+            className="w-8 h-6 object-contain shrink-0"
+          />
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-slate-900 truncate">مینی‌اپ نرخ‌سنج StarArz</h3>
+            <p className="text-[11px] text-slate-500 truncate" dir="ltr">
+              {posterConfig.channelHandle} · Bitpin + TGJU
+            </p>
+          </div>
         </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="بستن مینی‌اپ"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {onRefreshRates && (
+            <button
+              type="button"
+              onClick={onRefreshRates}
+              disabled={isRefreshing}
+              aria-label="بروزرسانی نرخ‌های زنده"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-600 hover:text-sky-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="بستن مینی‌اپ"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scrollable Mini App Body */}
@@ -296,18 +395,37 @@ export const TelegramMiniApp: React.FC<TelegramMiniAppProps> = ({
             </span>
           </div>
         </section>
+
+        {actionFeedback && (
+          <div
+            role="status"
+            className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium text-center"
+          >
+            {actionFeedback}
+          </div>
+        )}
       </div>
 
       {/* Native Telegram Mini App Bottom MainButton */}
-      <div className="p-3 bg-white border-t border-slate-200 shrink-0">
+      <div className="p-3 bg-white border-t border-slate-200 shrink-0 flex items-center gap-2">
         <button
           type="button"
           onClick={handleMainAction}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
         >
           <Send className="w-3.5 h-3.5" aria-hidden="true" />
           <span>ارسال نرخ و پوستر به چت تلگرام</span>
         </button>
+        {standalone && (
+          <button
+            type="button"
+            onClick={handleInlineShare}
+            aria-label="اشتراک‌گذاری در گروه"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+          >
+            <Share2 className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
       </div>
     </div>
   );

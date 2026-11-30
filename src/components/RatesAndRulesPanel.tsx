@@ -12,7 +12,7 @@ import {
 
 interface RatesAndRulesPanelProps {
   currencies: CurrencyRate[];
-  syncSource: 'live_fx' | 'baseline';
+  syncSource: 'live_market' | 'live_fx' | 'baseline';
   isRefreshing: boolean;
   onRefreshRates: () => void;
   onUpdateCurrencyPrice: (code: string, newPrice: number) => void;
@@ -109,7 +109,13 @@ export const RatesAndRulesPanel: React.FC<RatesAndRulesPanelProps> = ({
             <div>
               <h2 className="text-base font-bold text-slate-900">جدول نرخ لحظه‌ای ارزها، طلا و رمزارز</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                منبع همگام‌سازی: {syncSource === 'live_fx' ? 'نرخ متقاطع زنده بازار جهانی + مرجع تهران' : 'نرخ پایه بازار آزاد تهران'} · ویرایش دستی هر نرخ فوراً روی پوسترها اعمال می‌شود
+                منبع همگام‌سازی:{' '}
+                {syncSource === 'live_market'
+                  ? 'نرخ زنده بیت‌پین (رمزارز و تتر) + TGJU (ارز، طلا و سکه)'
+                  : syncSource === 'live_fx'
+                    ? 'نرخ متقاطع زنده بازار جهانی + مرجع تهران'
+                    : 'نرخ پایه بازار آزاد تهران'}{' '}
+                · ویرایش دستی هر نرخ فوراً روی پوسترها اعمال می‌شود
               </p>
             </div>
             <button
