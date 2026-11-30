@@ -111,6 +111,7 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(installer.includes('chmod 600'));
   assert.ok(installer.includes('Vazirmatn-Bold.ttf'));
   assert.ok(installer.includes('show_menu'));
+  assert.ok(installer.includes('Acquire::Check-Date=false'));
 
   const readme = generateReadmeMarkdown(DEFAULT_POSTER_CONFIG);
   assert.ok(readme.includes('StarArz'));

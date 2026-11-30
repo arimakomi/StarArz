@@ -624,8 +624,11 @@ require_root() {
 install_system_packages() {
   if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq git curl ca-certificates python3 python3-venv python3-pip \\
+    command -v timedatectl >/dev/null 2>&1 && timedatectl set-ntp true >/dev/null 2>&1 || true
+    apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Check-Date=false update -qq || \\
+      echo "[WARN] Third-party apt repo warning ignored; continuing with available Ubuntu lists..."
+    apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Check-Date=false install -y -qq --fix-missing \\
+      git curl ca-certificates python3 python3-venv python3-pip \\
       libjpeg-dev zlib1g-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev fonts-dejavu-core
   elif command -v dnf >/dev/null 2>&1; then
     dnf install -y -q git curl ca-certificates python3 python3-pip \\

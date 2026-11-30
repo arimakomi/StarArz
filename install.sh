@@ -66,8 +66,13 @@ install_system_packages() {
   case "${pm}" in
     apt)
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update -qq
-      apt-get install -y -qq \
+      if command -v timedatectl >/dev/null 2>&1; then
+        timedatectl set-ntp true >/dev/null 2>&1 || true
+      fi
+      if ! apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Check-Date=false update -qq; then
+        log_warn "One or more third-party apt repositories returned an error; continuing with available Ubuntu package lists..."
+      fi
+      apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Check-Date=false install -y -qq --fix-missing \
         git curl ca-certificates \
         python3 python3-venv python3-pip \
         libjpeg-dev zlib1g-dev libfreetype6-dev \
