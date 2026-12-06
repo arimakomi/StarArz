@@ -166,10 +166,14 @@ configure_env() {
   mkdir -p "${BOT_DIR}"
   local current_token=""
   local current_miniapp=""
+  local current_miniapp_enabled="false"
+  local current_admins=""
 
   if [[ -f "${ENV_FILE}" ]]; then
     current_token="$(grep -E '^TELEGRAM_BOT_TOKEN=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
     current_miniapp="$(grep -E '^MINI_APP_URL=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+    current_miniapp_enabled="$(grep -E '^MINI_APP_ENABLED=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+    current_admins="$(grep -E '^ADMIN_USER_IDS=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
   fi
 
   echo ""
@@ -185,18 +189,35 @@ configure_env() {
     log_warn "No TELEGRAM_BOT_TOKEN set yet. You can set it later via 'stararz' -> Option 2."
   fi
 
-  echo -e "${DIM}Telegram Mini App is OPTIONAL. Press Enter to skip (or type 'off' to disable).${NC}"
-  read -rp "Enter Mini App HTTPS URL [${current_miniapp:-optional/disabled}]: " input_miniapp
-  if [[ "${input_miniapp,,}" == "off" || "${input_miniapp,,}" == "none" ]]; then
-    current_miniapp=""
-  elif [[ -n "${input_miniapp}" ]]; then
-    current_miniapp="${input_miniapp}"
+  echo -e "${DIM}Telegram Mini App can be toggled ON/OFF anytime via 'stararz' -> Option 10 or '/miniapp on|off'.${NC}"
+  read -rp "Enable Telegram Mini App? [y/N] (current: ${current_miniapp_enabled:-false}): " enable_choice
+  if [[ "${enable_choice,,}" == "y" || "${enable_choice,,}" == "yes" ]]; then
+    current_miniapp_enabled="true"
+    read -rp "Enter Mini App HTTPS URL [${current_miniapp:-https://your-domain/miniapp/}]: " input_miniapp
+    if [[ -n "${input_miniapp}" ]]; then
+      current_miniapp="${input_miniapp}"
+    fi
+  elif [[ "${enable_choice,,}" == "n" || "${enable_choice,,}" == "no" ]]; then
+    current_miniapp_enabled="false"
+  elif [[ -z "${current_miniapp_enabled}" ]]; then
+    if [[ -n "${current_miniapp}" ]]; then
+      current_miniapp_enabled="true"
+    else
+      current_miniapp_enabled="false"
+    fi
+  fi
+
+  read -rp "Admin Telegram User IDs for /miniapp command (optional, comma-separated) [${current_admins}]: " input_admins
+  if [[ -n "${input_admins}" ]]; then
+    current_admins="${input_admins}"
   fi
 
   umask 077
   cat > "${ENV_FILE}" <<EOF
 TELEGRAM_BOT_TOKEN="${current_token}"
+MINI_APP_ENABLED="${current_miniapp_enabled}"
 MINI_APP_URL="${current_miniapp}"
+ADMIN_USER_IDS="${current_admins}"
 EOF
   chmod 600 "${ENV_FILE}"
   log_ok "Configuration saved securely to ${ENV_FILE} (chmod 600)."
@@ -291,6 +312,75 @@ show_status_badge() {
   fi
 }
 
+show_miniapp_badge() {
+  if [[ -f "${ENV_FILE}" ]] && grep -qE '^MINI_APP_ENABLED="?(true|1|on|yes)"?$' "${ENV_FILE}" 2>/dev/null; then
+    local url
+    url="$(grep -E '^MINI_APP_URL=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+    if [[ "${url}" == https://* ]]; then
+      echo -e "${GREEN}● ENABLED${NC} ${DIM}(${url})${NC}"
+      return
+    fi
+  fi
+  echo -e "${YELLOW}○ DISABLED${NC}"
+}
+
+set_miniapp_state() {
+  require_root
+  local target="${1:-toggle}"
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    log_err "Configuration file ${ENV_FILE} not found. Run Option 1 or 2 first."
+    return 1
+  fi
+
+  local cur_enabled="false"
+  local cur_url=""
+  cur_enabled="$(grep -E '^MINI_APP_ENABLED=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+  cur_url="$(grep -E '^MINI_APP_URL=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+
+  local next_enabled="false"
+  if [[ "${target}" == "on" ]]; then
+    next_enabled="true"
+  elif [[ "${target}" == "off" ]]; then
+    next_enabled="false"
+  else
+    if [[ "${cur_enabled}" == "true" ]]; then
+      next_enabled="false"
+    else
+      next_enabled="true"
+    fi
+  fi
+
+  if [[ "${next_enabled}" == "true" && "${cur_url}" != https://* ]]; then
+    read -rp "Enter Mini App HTTPS URL (e.g. https://your-domain.ir/miniapp/): " cur_url
+    if [[ "${cur_url}" != https://* ]]; then
+      log_err "Mini App requires a valid https:// URL. Keeping Mini App OFF."
+      return 1
+    fi
+  fi
+
+  local cur_token cur_admins
+  cur_token="$(grep -E '^TELEGRAM_BOT_TOKEN=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+  cur_admins="$(grep -E '^ADMIN_USER_IDS=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+
+  umask 077
+  cat > "${ENV_FILE}" <<EOF
+TELEGRAM_BOT_TOKEN="${cur_token}"
+MINI_APP_ENABLED="${next_enabled}"
+MINI_APP_URL="${cur_url}"
+ADMIN_USER_IDS="${cur_admins}"
+EOF
+  chmod 600 "${ENV_FILE}"
+
+  if [[ "${next_enabled}" == "true" ]]; then
+    systemctl enable --now "${SERVICE_NAME}-miniapp" >/dev/null 2>&1 || true
+    log_ok "Telegram Mini App is now ENABLED (${cur_url})."
+  else
+    systemctl disable --now "${SERVICE_NAME}-miniapp" >/dev/null 2>&1 || true
+    log_ok "Telegram Mini App is now DISABLED."
+  fi
+  systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
+}
+
 full_install() {
   require_root
   install_system_packages
@@ -354,6 +444,7 @@ show_menu() {
     echo -e "${DIM}   GitHub: https://github.com/arimakomi/StarArz${NC}"
     echo -e "${BOLD}${BLUE}============================================================${NC}"
     echo -e "   Service Status : $(show_status_badge)"
+    echo -e "   Mini App State : $(show_miniapp_badge)"
     echo -e "   Install Path   : ${DIM}${INSTALL_DIR}${NC}"
     echo -e "   CLI Command    : ${CYAN}stararz${NC}"
     echo -e "${BLUE}------------------------------------------------------------${NC}"
@@ -364,11 +455,12 @@ show_menu() {
     echo -e "   ${BOLD}5)${NC} Restart StarArz Bot"
     echo -e "   ${BOLD}6)${NC} View Live Bot Logs (Ctrl+C to return)"
     echo -e "   ${BOLD}7)${NC} Update StarArz from GitHub"
-    echo -e "   ${BOLD}8)${NC} Test Pillow Persian Poster Render"
+    echo -e "   ${BOLD}8)${NC} Test Fast Pillow Poster Render (Benchmark)"
     echo -e "   ${BOLD}9)${NC} Uninstall StarArz Completely"
+    echo -e "  ${BOLD}10)${NC} Toggle Telegram Mini App (ON / OFF)"
     echo -e "   ${BOLD}0)${NC} Exit"
     echo -e "${BLUE}------------------------------------------------------------${NC}"
-    read -rp "Select an option [0-9]: " choice
+    read -rp "Select an option [0-10]: " choice
 
     case "${choice}" in
       1) full_install ;;
@@ -380,8 +472,9 @@ show_menu() {
       7) update_stararz ;;
       8) test_poster_render ;;
       9) uninstall_stararz ;;
+      10) set_miniapp_state toggle ;;
       0) echo "Goodbye!"; exit 0 ;;
-      *) log_warn "Invalid selection. Choose a number between 0 and 9." ;;
+      *) log_warn "Invalid selection. Choose a number between 0 and 10." ;;
     esac
 
     echo ""
@@ -389,7 +482,7 @@ show_menu() {
   done
 }
 
-# Support direct CLI arguments (e.g., stararz start | stop | restart | status | logs | update | install)
+# Support direct CLI arguments (e.g., stararz miniapp on | off | start | stop | restart | logs | update)
 case "${1:-menu}" in
   install)   full_install ;;
   start)     require_root; start_service ;;
@@ -399,6 +492,7 @@ case "${1:-menu}" in
   logs)      journalctl -u "${SERVICE_NAME}" -f -n 50 --no-pager ;;
   update)    update_stararz ;;
   test)      test_poster_render ;;
+  miniapp)   set_miniapp_state "${2:-toggle}" ;;
   uninstall) uninstall_stararz ;;
   menu|*)    show_menu ;;
 esac

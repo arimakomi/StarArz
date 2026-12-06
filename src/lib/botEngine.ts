@@ -208,7 +208,7 @@ export function buildCurrencyInlineKeyboard(
     rows.push(firstRow);
   }
 
-  if (!isGroup || settings.includeMiniAppButton) {
+  if (settings.includeMiniAppButton) {
     rows.push([
       {
         text: `اجرای مینی‌اپ نرخ‌سنج و مبدل ${currency.nameFa}`,

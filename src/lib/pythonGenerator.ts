@@ -10,16 +10,17 @@ export function generatePosterPythonScript(config: PosterConfig): string {
   const safeFont = config.fontFamilyName.replace(/["'\\]/g, '') || 'Vazirmatn-Bold.ttf';
 
   return `"""
-poster_generator.py — رندر پوستر قیمت لحظه‌ای ارز با Pillow (PIL) و فونت فارسی راست‌چین
-تشخیص هوشمند libraqm/HarfBuzz برای جلوگیری از معکوس شدن حروف فارسی + خروجی بهینه JPEG برای ارسال سریع در تلگرام.
+poster_generator.py — رندر فوق‌سریع پوستر قیمت لحظه‌ای ارز با Pillow (PIL) و کش قالب آماده در حافظه
+تشخیص هوشمند libraqm/HarfBuzz + کش فونت و قالب پایه + ذخیره سریع JPEG برای ارسال آنی در تلگرام.
 """
 
 from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 import arabic_reshaper
 import jdatetime
@@ -37,6 +38,9 @@ DEFAULT_FONT_BOLD = "fonts/${safeFont}"
 DEFAULT_FONT_REGULAR = "fonts/Vazirmatn-Regular.ttf"
 DEFAULT_LOGO_PATH = "assets/stararz_logo.png"
 SHOW_BRAND_LOGO = ${config.showBrandLogo ? 'True' : 'False'}
+
+# کش حافظه‌ای قالب پایه آماده (پس‌زمینه + کادر + لوگوی شفاف) برای حذف پردازش تکراری در هر درخواست
+_BASE_TEMPLATE_CACHE: Dict[Tuple[str, Tuple[int, int], str, str, bool], Tuple[Image.Image, int]] = {}
 
 
 @dataclass
@@ -67,7 +71,7 @@ def draw_persian_text(
     xy: Tuple[int, int],
     text: str,
     font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    fill: Tuple[int, int, int, int] | str,
+    fill: Tuple[int, int, int] | Tuple[int, int, int, int] | str,
     anchor: str = "ra",
 ) -> None:
     """در حضور libraqm متن یونیکد با direction="rtl" رندر می‌شود تا حروف دوباره معکوس نشوند."""
@@ -78,19 +82,20 @@ def draw_persian_text(
         draw.text(xy, reshaped, font=font, fill=fill, anchor=anchor)
 
 
-def hex_to_rgba(hex_color: str, alpha: int = 255) -> Tuple[int, int, int, int]:
+def hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
     cleaned = hex_color.lstrip("#")
     if len(cleaned) == 6:
-        return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16), alpha)
-    return (52, 211, 153, alpha)
+        return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16))
+    return (52, 211, 153)
 
 
-def load_font(font_path: str | Path, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    path = Path(font_path)
+@lru_cache(maxsize=64)
+def _load_font_cached(resolved_path: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    path = Path(resolved_path)
     if path.exists():
         return ImageFont.truetype(str(path), size=size)
     for candidate in [
-        Path(__file__).resolve().parent / "fonts" / Path(font_path).name,
+        Path(__file__).resolve().parent / "fonts" / path.name,
         Path("/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]:
@@ -99,26 +104,105 @@ def load_font(font_path: str | Path, size: int) -> ImageFont.FreeTypeFont | Imag
     return ImageFont.load_default()
 
 
-def prepare_base_poster(
+def load_font(font_path: str | Path, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    return _load_font_cached(str(font_path), int(size))
+
+
+def _build_fast_gradient(width: int, height: int, accent_hex: str) -> Image.Image:
+    ar, ag, ab = hex_to_rgb(accent_hex)
+    strip_h = 256
+    strip = Image.new("RGB", (1, strip_h))
+    px = []
+    for y in range(strip_h):
+        ratio = y / (strip_h - 1)
+        r = min(255, int(10 + 10 * ratio + (ar * 0.04) * (1 - ratio)))
+        g = min(255, int(16 + 14 * ratio + (ag * 0.05) * (1 - ratio)))
+        b = min(255, int(28 + 18 * ratio + (ab * 0.05) * (1 - ratio)))
+        px.append((r, g, b))
+    strip.putdata(px)
+    return strip.resize((width, height), resample=Image.Resampling.BILINEAR)
+
+
+def get_cached_base_template(
     base_image_path: Optional[str | Path],
-    size: Tuple[int, int] = (DEFAULT_WIDTH, DEFAULT_HEIGHT),
-    accent_hex: str = "#34D399",
-) -> Image.Image:
+    size: Tuple[int, int],
+    accent_hex: str,
+    logo_path: str | Path = DEFAULT_LOGO_PATH,
+    show_logo: bool = SHOW_BRAND_LOGO,
+) -> Tuple[Image.Image, int]:
+    key = (str(base_image_path or ""), size, accent_hex.upper(), str(logo_path), bool(show_logo))
+    cached = _BASE_TEMPLATE_CACHE.get(key)
+    if cached is not None:
+        return cached
+
     width, height = size
+    scale = min(width / 1200.0, height / 675.0)
+    pad_x = int(width * 0.068)
+    inset = int(24 * scale)
+    price_y = int(height * 0.48)
+    ar, ag, ab = hex_to_rgb(accent_hex)
+
     if base_image_path and Path(base_image_path).exists():
-        raw = Image.open(base_image_path).convert("RGBA")
-        canvas = ImageOps.fit(raw, (width, height), method=Image.Resampling.LANCZOS)
-        return ImageEnhance.Brightness(canvas).enhance(0.82)
-    canvas = Image.new("RGBA", (width, height), (10, 15, 26, 255))
-    draw = ImageDraw.Draw(canvas)
-    ar, ag, ab, _ = hex_to_rgba(accent_hex, 255)
-    for y in range(height):
-        ratio = y / max(height - 1, 1)
-        r = int(10 + 10 * ratio + (ar * 0.04) * (1 - ratio))
-        g = int(16 + 14 * ratio + (ag * 0.05) * (1 - ratio))
-        b = int(28 + 18 * ratio + (ab * 0.05) * (1 - ratio))
-        draw.line([(0, y), (width, y)], fill=(min(r, 255), min(g, 255), min(b, 255), 255))
-    return canvas
+        raw = Image.open(base_image_path).convert("RGB")
+        bg = ImageOps.fit(raw, (width, height), method=Image.Resampling.LANCZOS)
+        bg = ImageEnhance.Brightness(bg).enhance(0.82)
+    else:
+        bg = _build_fast_gradient(width, height, accent_hex)
+
+    canvas = bg.convert("RGBA")
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    odraw.rectangle([(0, 0), (width, height)], fill=(6, 10, 18, 96))
+    odraw.rounded_rectangle(
+        [(inset, inset), (width - inset, height - inset)],
+        radius=int(24 * scale),
+        outline=(255, 255, 255, 44),
+        width=max(1, int(2 * scale)),
+    )
+    odraw.line(
+        [(width - pad_x, inset), (width - pad_x - int(150 * scale), inset)],
+        fill=(ar, ag, ab, 255),
+        width=max(2, int(4 * scale)),
+    )
+    divider_y = int(height * 0.73)
+    odraw.line([(pad_x, divider_y), (width - pad_x, divider_y)], fill=(255, 255, 255, 42), width=max(1, int(1.5 * scale)))
+
+    reserved_left = int(110 * scale)
+    logo_file = Path(logo_path)
+    if not logo_file.exists():
+        logo_file = Path(__file__).resolve().parent / "assets" / "stararz_logo.png"
+    if show_logo and logo_file.exists():
+        logo = Image.open(logo_file).convert("RGBA")
+        logo_w = int(196 * scale)
+        logo_h = max(1, int(round(logo_w / (logo.width / max(1, logo.height)))))
+        logo_resized = logo.resize((logo_w, logo_h), Image.Resampling.LANCZOS)
+        logo_x, logo_y = pad_x, int(price_y - logo_h // 2 + 8 * scale)
+        halo = Image.new("RGBA", (logo_w + 56, logo_h + 56), (0, 0, 0, 0))
+        hdraw = ImageDraw.Draw(halo)
+        hdraw.ellipse([(14, 14), (logo_w + 42, logo_h + 42)], fill=(ar, ag, ab, 36))
+        halo = halo.filter(ImageFilter.GaussianBlur(radius=18))
+        overlay.alpha_composite(halo, dest=(max(0, logo_x - 28), max(0, logo_y - 28)))
+        overlay.alpha_composite(logo_resized, dest=(logo_x, logo_y))
+        reserved_left = logo_w + int(36 * scale)
+
+    baked_rgb = Image.alpha_composite(canvas, overlay).convert("RGB")
+    _BASE_TEMPLATE_CACHE[key] = (baked_rgb, reserved_left)
+    return baked_rgb, reserved_left
+
+
+def prewarm_poster_templates(
+    themes: Iterable[Tuple[Optional[str | Path], str]] = ((None, "#34D399"), (None, "#38BDF8"), (None, "#F59E0B"), (None, "#A78BFA")),
+    size: Tuple[int, int] = (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+    font_bold_path: str | Path = DEFAULT_FONT_BOLD,
+    font_regular_path: str | Path = DEFAULT_FONT_REGULAR,
+) -> None:
+    """پیش‌گرم کردن کش قالب‌ها و فونت‌ها هنگام شروع ربات برای رندر زیر ۵۰ میلی‌ثانیه."""
+    scale = min(size[0] / 1200.0, size[1] / 675.0)
+    for base_path, accent in themes:
+        get_cached_base_template(base_path, size=size, accent_hex=accent)
+    for fsize in (24, 26, 28, 34, 56, 78, 94, 116):
+        load_font(font_bold_path, max(18, int(fsize * scale)))
+        load_font(font_regular_path, max(18, int(fsize * scale)))
 
 
 def render_currency_poster(
@@ -135,21 +219,12 @@ def render_currency_poster(
     scale = min(width / 1200.0, height / 675.0)
     pad_x = int(width * 0.068)
     pad_y = int(height * 0.082)
+    accent_rgb = hex_to_rgb(data.accent_hex)
 
-    img = prepare_base_poster(base_image_path, size=size, accent_hex=data.accent_hex)
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    accent_rgba = hex_to_rgba(data.accent_hex, 255)
-
-    draw.rectangle([(0, 0), (width, height)], fill=(6, 10, 18, 96))
-    inset = int(24 * scale)
-    draw.rounded_rectangle(
-        [(inset, inset), (width - inset, height - inset)],
-        radius=int(24 * scale),
-        outline=(255, 255, 255, 44),
-        width=max(1, int(2 * scale)),
-    )
-    draw.line([(width - pad_x, inset), (width - pad_x - int(150 * scale), inset)], fill=accent_rgba, width=max(2, int(4 * scale)))
+    # کپی فوری از قالب آماده در رم (بدون باز کردن مجدد تصویر پس‌زمینه، لوگو یا Blur)
+    base_rgb, reserved_left = get_cached_base_template(base_image_path, size=size, accent_hex=data.accent_hex)
+    final_img = base_rgb.copy()
+    draw = ImageDraw.Draw(final_img)
 
     font_kicker = load_font(font_regular_path, max(18, int(24 * scale)))
     font_title = load_font(font_bold_path, max(34, int(56 * scale)))
@@ -162,14 +237,14 @@ def render_currency_poster(
     base_price_size = 78 if len(price_text) >= 11 else (94 if len(price_text) >= 9 else 116)
     font_price = load_font(font_bold_path, max(46, int(base_price_size * scale)))
 
-    draw_persian_text(draw, (width - pad_x, pad_y), POSTER_HEADER_TITLE, font=font_kicker, fill=(203, 213, 225, 232), anchor="ra")
-    draw.text((pad_x, pad_y + int(2 * scale)), f"{data.code}  /  {data.name_en}", font=font_code, fill=(148, 163, 184, 235), anchor="la")
+    draw_persian_text(draw, (width - pad_x, pad_y), POSTER_HEADER_TITLE, font=font_kicker, fill=(203, 213, 225), anchor="ra")
+    draw.text((pad_x, pad_y + int(2 * scale)), f"{data.code}  /  {data.name_en}", font=font_code, fill=(148, 163, 184), anchor="la")
 
     title_y = int(height * 0.20)
-    draw_persian_text(draw, (width - pad_x, title_y), data.name_fa, font=font_title, fill=(248, 250, 252, 255), anchor="ra")
+    draw_persian_text(draw, (width - pad_x, title_y), data.name_fa, font=font_title, fill=(248, 250, 252), anchor="ra")
 
     is_up = data.change_percent >= 0
-    change_color = (52, 211, 153, 255) if is_up else (248, 113, 113, 255)
+    change_color = (52, 211, 153) if is_up else (248, 113, 113)
     tri_x, tri_cy, tri_s = pad_x, title_y + int(30 * scale), int(9 * scale)
     if is_up:
         draw.polygon([(tri_x, tri_cy + tri_s), (tri_x + tri_s * 2, tri_cy + tri_s), (tri_x + tri_s, tri_cy - tri_s)], fill=change_color)
@@ -180,40 +255,25 @@ def render_currency_poster(
     draw.text((tri_x + int(28 * scale), title_y + int(14 * scale)), f"{sign}{to_persian_digits(f'{abs(data.change_percent):.2f}')}%", font=font_meta_bold, fill=change_color, anchor="la")
 
     price_y = int(height * 0.48)
-    reserved_left = int(110 * scale)
-    logo_file = Path(DEFAULT_LOGO_PATH)
-    if SHOW_BRAND_LOGO and logo_file.exists():
-        logo = Image.open(logo_file).convert("RGBA")
-        logo_w = int(196 * scale)
-        logo_h = max(1, int(round(logo_w / (logo.width / max(1, logo.height)))))
-        logo_resized = logo.resize((logo_w, logo_h), Image.Resampling.LANCZOS)
-        logo_x, logo_y = pad_x, int(price_y - logo_h // 2 + 8 * scale)
-        overlay.alpha_composite(logo_resized, dest=(logo_x, logo_y))
-        draw = ImageDraw.Draw(overlay)
-        reserved_left = logo_w + int(36 * scale)
-
     max_price_w = max(220, width - pad_x * 2 - reserved_left)
     bbox = draw.textbbox((0, 0), price_text, font=font_price)
     if (bbox[2] - bbox[0]) > max_price_w and (bbox[2] - bbox[0]) > 0:
         fitted = max(34, int(int(base_price_size * scale) * (max_price_w / (bbox[2] - bbox[0]))))
         font_price = load_font(font_bold_path, fitted)
 
-    draw.text((width - pad_x + int(3 * scale), price_y + int(4 * scale)), price_text, font=font_price, fill=(0, 0, 0, 150), anchor="rm")
-    draw.text((width - pad_x, price_y), price_text, font=font_price, fill=(255, 255, 255, 255), anchor="rm")
-    draw_persian_text(draw, (width - pad_x, price_y + int(base_price_size * 0.58 * scale)), data.unit_label_fa, font=font_unit, fill=accent_rgba, anchor="ra")
-
-    divider_y = int(height * 0.73)
-    draw.line([(pad_x, divider_y), (width - pad_x, divider_y)], fill=(255, 255, 255, 42), width=max(1, int(1.5 * scale)))
+    draw.text((width - pad_x + int(3 * scale), price_y + int(4 * scale)), price_text, font=font_price, fill=(6, 10, 18), anchor="rm")
+    draw.text((width - pad_x, price_y), price_text, font=font_price, fill=(255, 255, 255), anchor="rm")
+    draw_persian_text(draw, (width - pad_x, price_y + int(base_price_size * 0.58 * scale)), data.unit_label_fa, font=font_unit, fill=accent_rgb, anchor="ra")
 
     stats_y = int(height * 0.775)
     ${
       config.showBuySell
-        ? `draw_persian_text(draw, (width - pad_x, stats_y), f"خرید: {format_toman(data.buy_toman)}   |   فروش: {format_toman(data.sell_toman)}", font=font_meta, fill=(226, 232, 240, 245), anchor="ra")`
+        ? `draw_persian_text(draw, (width - pad_x, stats_y), f"خرید: {format_toman(data.buy_toman)}   |   فروش: {format_toman(data.sell_toman)}", font=font_meta, fill=(226, 232, 240), anchor="ra")`
         : `# نمایش خرید/فروش غیرفعال است`
     }
     ${
       config.showHighLow
-        ? `draw_persian_text(draw, (pad_x, stats_y), f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}", font=font_meta, fill=(148, 163, 184, 238), anchor="la")`
+        ? `draw_persian_text(draw, (pad_x, stats_y), f"بازه امروز: {format_toman(data.low_24h)} تا {format_toman(data.high_24h)}", font=font_meta, fill=(148, 163, 184), anchor="la")`
         : `# نمایش بازه روزانه غیرفعال است`
     }
 
@@ -222,22 +282,22 @@ def render_currency_poster(
     jalali_stamp = to_persian_digits(now_jalali.strftime("%Y/%m/%d  ·  ساعت %H:%M"))
     ${
       config.showJalaliTime
-        ? `draw_persian_text(draw, (width - pad_x, footer_y), f"بروزرسانی: {jalali_stamp}", font=font_meta, fill=(148, 163, 184, 228), anchor="rd")`
+        ? `draw_persian_text(draw, (width - pad_x, footer_y), f"بروزرسانی: {jalali_stamp}", font=font_meta, fill=(148, 163, 184), anchor="rd")`
         : `# نمایش تاریخ شمسی غیرفعال است`
     }
     ${
       config.showBrandWatermark
-        ? `draw.text((pad_x, footer_y), channel_handle, font=font_meta_bold, fill=accent_rgba, anchor="ld")`
+        ? `draw.text((pad_x, footer_y), channel_handle, font=font_meta_bold, fill=accent_rgb, anchor="ld")`
         : `# واترمارک برند غیرفعال است`
     }
 
-    final_img = Image.alpha_composite(img, overlay).convert("RGB")
     buffer = io.BytesIO()
     out_fmt = "PNG" if (output_path and str(output_path).lower().endswith(".png")) else image_format.upper()
     if out_fmt == "JPEG":
-        final_img.save(buffer, format="JPEG", quality=92, optimize=True, progressive=True)
+        # ذخیره سریع تک‌گذره JPEG بدون optimize چندگذره برای کمترین تأخیر
+        final_img.save(buffer, format="JPEG", quality=85, subsampling=1)
     else:
-        final_img.save(buffer, format="PNG", optimize=True)
+        final_img.save(buffer, format="PNG", compress_level=3)
     img_bytes = buffer.getvalue()
 
     if output_path:
@@ -269,32 +329,32 @@ export function generateTelegramBotPythonScript(
     .join('\n');
 
   return `"""
-bot.py — ربات تلگرام StarArz با ${currencies.length} ارز و دارایی، تشخیص خودکار آیدی ربات از توکن، مینی‌اپ دلبخواهی و آپلود سریع
+bot.py — ربات تلگرام StarArz با ${currencies.length} ارز، کش آنی file_id، همگام‌سازی پس‌زمینه، و خاموش/روشن کردن مینی‌اپ (/miniapp on|off)
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
-import json
 import logging
 import os
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set, Tuple
 
-import httpx
 from dotenv import load_dotenv
 from telegram import (
     CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    MenuButtonDefault,
     MenuButtonWebApp,
     ReplyKeyboardMarkup,
     Update,
     WebAppInfo,
 )
+from telegram.constants import ChatAction
 from telegram.error import TelegramError, TimedOut
 from telegram.ext import (
     Application,
@@ -306,18 +366,29 @@ from telegram.ext import (
 )
 
 from market_fetcher import sync_live_market_data
-from poster_generator import CurrencyPosterData, format_toman, render_currency_poster
+from poster_generator import (
+    CurrencyPosterData,
+    format_toman,
+    prewarm_poster_templates,
+    render_currency_poster,
+)
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("stararz")
 
 BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = BASE_DIR / ".env"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
 RAW_MINI_APP_URL = os.environ.get("MINI_APP_URL", "").strip()
-MINI_APP_ENABLED = ${groupSettings.includeMiniAppButton ? 'RAW_MINI_APP_URL.startswith("https://") and "your-domain.com" not in RAW_MINI_APP_URL' : 'False'}
+MINI_APP_URL_VALID = RAW_MINI_APP_URL.startswith("https://") and "your-domain.com" not in RAW_MINI_APP_URL
+MINI_APP_ENABLED = ${groupSettings.includeMiniAppButton ? 'os.environ.get("MINI_APP_ENABLED", "true").strip().lower() not in ("0", "false", "off", "no")' : 'os.environ.get("MINI_APP_ENABLED", "false").strip().lower() in ("1", "true", "on", "yes")'}
+ADMIN_USER_IDS: Set[int] = {
+    int(x.strip()) for x in os.environ.get("ADMIN_USER_IDS", "").split(",") if x.strip().isdigit()
+}
 GROUP_COOLDOWN_SECONDS = ${groupSettings.cooldownSeconds}
 GROUP_REPLY_TO_MESSAGE = ${groupSettings.replyToMessage ? 'True' : 'False'}
+MARKET_REFRESH_INTERVAL = int(os.environ.get("MARKET_REFRESH_INTERVAL", "60"))
 BOT_HANDLE = "@StarArzBot"  # به‌صورت خودکار هنگام اجرا از توکن (get_me) جایگزین می‌شود
 
 MARKET_DATA: Dict[str, CurrencyPosterData] = {
@@ -329,6 +400,36 @@ ${keywordLines}
 }
 
 _group_last_sent: Dict[tuple[int, str], float] = {}
+# کش file_id تلگرام (ارسال تکراری در همان دقیقه با حجم ۰ کیلوبایت در ~۴۰ms)
+_telegram_file_id_cache: Dict[Tuple[str, int, str, int], str] = {}
+_bg_sync_task: Optional[asyncio.Task] = None
+
+
+def is_mini_app_active() -> bool:
+    return bool(MINI_APP_ENABLED and MINI_APP_URL_VALID)
+
+
+def persist_mini_app_flag(enabled: bool) -> None:
+    """ذخیره دائمی وضعیت مینی‌اپ در فایل .env."""
+    value = "true" if enabled else "false"
+    lines: List[str] = []
+    if ENV_FILE.exists():
+        lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+    found = False
+    new_lines: List[str] = []
+    for line in lines:
+        if line.strip().startswith("MINI_APP_ENABLED="):
+            new_lines.append(f'MINI_APP_ENABLED="{value}"')
+            found = True
+        else:
+            new_lines.append(line)
+    if not found:
+        new_lines.append(f'MINI_APP_ENABLED="{value}"')
+    ENV_FILE.write_text("\\n".join(new_lines) + "\\n", encoding="utf-8")
+    try:
+        os.chmod(ENV_FILE, 0o600)
+    except OSError:
+        pass
 
 
 def normalize_fa(text: str) -> str:
@@ -353,10 +454,10 @@ def detect_currency_code(text: str) -> Optional[str]:
 def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -> InlineKeyboardMarkup:
     copy_payload = f"{data.name_fa}: {format_toman(data.price_toman)} {data.unit_label_fa}"
     rows = [[
-        InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"rate:{data.code}"),
+        InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"refresh:{data.code}"),
         InlineKeyboardButton("کپی قیمت", copy_text=CopyTextButton(text=copy_payload)),
     ]]
-    if MINI_APP_ENABLED:
+    if is_mini_app_active():
         sep = "&" if "?" in RAW_MINI_APP_URL else "?"
         rows.append([InlineKeyboardButton(f"مینی‌اپ مبدل {data.name_fa}", web_app=WebAppInfo(url=f"{RAW_MINI_APP_URL}{sep}currency={data.code}"))])
     if not is_group:
@@ -364,11 +465,45 @@ def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -
     return InlineKeyboardMarkup(rows)
 
 
-async def send_currency_poster(update: Update, context: ContextTypes.DEFAULT_TYPE, code: str, is_group: bool = False) -> None:
-    await sync_live_market_data(MARKET_DATA, force=False)
+async def _apply_chat_menu_button(bot, chat_id: Optional[int] = None) -> None:
+    try:
+        button = (
+            MenuButtonWebApp(text="نرخ‌سنج زنده", web_app=WebAppInfo(url=RAW_MINI_APP_URL))
+            if is_mini_app_active()
+            else MenuButtonDefault()
+        )
+        await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button)
+    except TelegramError:
+        pass
+
+
+async def _background_market_loop() -> None:
+    """همگام‌سازی خودکار قیمت‌ها در پس‌زمینه تا هیچ پیامی منتظر HTTP نماند."""
+    while True:
+        try:
+            await asyncio.wait_for(sync_live_market_data(MARKET_DATA, force=True), timeout=15.0)
+        except Exception as exc:
+            logger.debug("Background market sync skipped: %s", exc)
+        await asyncio.sleep(max(20, MARKET_REFRESH_INTERVAL))
+
+
+async def send_currency_poster(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    code: str,
+    is_group: bool = False,
+    force_refresh: bool = False,
+) -> None:
+    if force_refresh:
+        try:
+            await asyncio.wait_for(sync_live_market_data(MARKET_DATA, force=True), timeout=4.5)
+        except Exception:
+            pass
+
     data = MARKET_DATA.get(code)
     if not data or not update.effective_message or not update.effective_chat:
         return
+
     caption = (
         f"<b>{data.name_fa} ({data.code})</b>\\n"
         f"قیمت لحظه‌ای: <b>{format_toman(data.price_toman)} {data.unit_label_fa}</b>\\n"
@@ -377,6 +512,26 @@ async def send_currency_poster(update: Update, context: ContextTypes.DEFAULT_TYP
     )
     markup = currency_inline_keyboard(data, is_group=is_group)
     reply_id = update.effective_message.message_id if (is_group and GROUP_REPLY_TO_MESSAGE) else None
+
+    minute_bucket = int(time.time() // 60)
+    cache_key = (code, data.price_toman, BOT_HANDLE, minute_bucket)
+    cached_file_id = _telegram_file_id_cache.get(cache_key)
+
+    if cached_file_id:
+        try:
+            await context.bot.send_photo(
+                chat_id=update.effective_chat.id,
+                photo=cached_file_id,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=markup,
+                reply_to_message_id=reply_id,
+            )
+            return
+        except TelegramError:
+            _telegram_file_id_cache.pop(cache_key, None)
+
+    asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.UPLOAD_PHOTO))
 
     jpeg_bytes = await asyncio.to_thread(
         render_currency_poster,
@@ -394,20 +549,24 @@ async def send_currency_poster(update: Update, context: ContextTypes.DEFAULT_TYP
         try:
             photo = io.BytesIO(jpeg_bytes)
             photo.name = f"{code.lower()}_poster.jpg"
-            await context.bot.send_photo(
+            sent = await context.bot.send_photo(
                 chat_id=update.effective_chat.id,
                 photo=photo,
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
                 reply_to_message_id=reply_id,
-                read_timeout=45.0,
-                write_timeout=45.0,
-                connect_timeout=25.0,
+                read_timeout=35.0,
+                write_timeout=35.0,
+                connect_timeout=20.0,
             )
+            if sent and sent.photo:
+                if len(_telegram_file_id_cache) > 256:
+                    _telegram_file_id_cache.clear()
+                _telegram_file_id_cache[cache_key] = sent.photo[-1].file_id
             return
         except TimedOut:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.8)
         except TelegramError:
             break
 
@@ -421,28 +580,37 @@ async def send_currency_poster(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def post_init(app: Application) -> None:
-    global BOT_HANDLE
+    global BOT_HANDLE, _bg_sync_task
     me = await app.bot.get_me()
     if me.username:
         BOT_HANDLE = f"@{me.username}"
-    await sync_live_market_data(MARKET_DATA, force=True)
-    logger.info("Bot handle detected from token: %s | MiniApp=%s | Bitpin+TGJU synced", BOT_HANDLE, MINI_APP_ENABLED)
+    await asyncio.to_thread(
+        prewarm_poster_templates,
+        size=(${config.width}, ${config.height}),
+        font_bold_path=BASE_DIR / "fonts" / "Vazirmatn-Bold.ttf",
+        font_regular_path=BASE_DIR / "fonts" / "Vazirmatn-Regular.ttf",
+    )
+    await _apply_chat_menu_button(app.bot, chat_id=None)
+    _bg_sync_task = asyncio.create_task(_background_market_loop())
+    logger.info("Bot handle=%s | MiniApp=%s | Poster cache prewarmed", BOT_HANDLE, is_mini_app_active())
+
+
+async def post_shutdown(app: Application) -> None:
+    global _bg_sync_task
+    if _bg_sync_task:
+        _bg_sync_task.cancel()
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_chat or not update.message:
         return
-    if MINI_APP_ENABLED:
-        await context.bot.set_chat_menu_button(
-            chat_id=update.effective_chat.id,
-            menu_button=MenuButtonWebApp(text="نرخ‌سنج زنده", web_app=WebAppInfo(url=RAW_MINI_APP_URL)),
-        )
+    await _apply_chat_menu_button(context.bot, chat_id=update.effective_chat.id)
     rows = [
         [KeyboardButton("دلار آمریکا"), KeyboardButton("یورو اروپا")],
         [KeyboardButton("درهم امارات"), KeyboardButton("لیر ترکیه")],
         [KeyboardButton("طلای ۱۸ عیار"), KeyboardButton("تتر (دلار دیجیتال)")],
     ]
-    if MINI_APP_ENABLED:
+    if is_mini_app_active():
         rows.append([KeyboardButton(text="اجرای مینی‌اپ نرخ‌سنج", web_app=WebAppInfo(url=RAW_MINI_APP_URL))])
     await update.message.reply_text(
         f"به ربات {BOT_HANDLE} خوش آمدید. نام هر ارز را ارسال کنید یا از منو انتخاب نمایید:",
@@ -450,15 +618,48 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def miniapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """روشن و خاموش کردن مینی‌اپ در لحظه از داخل تلگرام: /miniapp on | /miniapp off | /miniapp status"""
+    global MINI_APP_ENABLED
+    if not update.effective_message or not update.effective_chat:
+        return
+    uid = update.effective_user.id if update.effective_user else 0
+    if ADMIN_USER_IDS and uid not in ADMIN_USER_IDS:
+        await update.effective_message.reply_text("فقط ادمین ربات مجاز به تغییر وضعیت مینی‌اپ است.")
+        return
+
+    arg = (context.args[0].strip().lower() if context.args else "status")
+    if arg in ("on", "enable", "1", "true"):
+        if not MINI_APP_URL_VALID:
+            await update.effective_message.reply_text("ابتدا آدرس HTTPS مینی‌اپ را از گزینه ۲ منوی stararz تنظیم کنید.")
+            return
+        MINI_APP_ENABLED = True
+        persist_mini_app_flag(True)
+        await _apply_chat_menu_button(context.bot, chat_id=None)
+        await _apply_chat_menu_button(context.bot, chat_id=update.effective_chat.id)
+        await update.effective_message.reply_text("مینی‌اپ تلگرام فعال شد.")
+    elif arg in ("off", "disable", "0", "false"):
+        MINI_APP_ENABLED = False
+        persist_mini_app_flag(False)
+        await _apply_chat_menu_button(context.bot, chat_id=None)
+        await _apply_chat_menu_button(context.bot, chat_id=update.effective_chat.id)
+        await update.effective_message.reply_text("مینی‌اپ تلگرام خاموش شد و دکمه‌های وب‌اپ حذف گردیدند.")
+    else:
+        state_text = "فعال" if is_mini_app_active() else "خاموش"
+        await update.effective_message.reply_text(
+            f"وضعیت مینی‌اپ: {state_text}\\nبرای تغییر ارسال کنید:\\n/miniapp on\\n/miniapp off"
+        )
+
+
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query:
         return
-    await query.answer("در حال تولید پوستر...")
-    if query.data and query.data.startswith("rate:"):
-        code = query.data.split(":", 1)[1]
+    await query.answer()
+    if query.data and (query.data.startswith("rate:") or query.data.startswith("refresh:")):
+        prefix, code = query.data.split(":", 1)
         is_group = bool(update.effective_chat and update.effective_chat.type in ("group", "supergroup"))
-        await send_currency_poster(update, context, code, is_group=is_group)
+        await send_currency_poster(update, context, code, is_group=is_group, force_refresh=(prefix == "refresh"))
 
 
 async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -481,14 +682,16 @@ def main() -> None:
     app = (
         Application.builder()
         .token(BOT_TOKEN)
-        .connect_timeout(30.0)
-        .read_timeout(45.0)
-        .write_timeout(45.0)
+        .connect_timeout(20.0)
+        .read_timeout(35.0)
+        .write_timeout(35.0)
         .media_write_timeout(60.0)
         .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .build()
     )
     app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("miniapp", miniapp_command))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_messages))
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
@@ -584,9 +787,43 @@ configure_env() {
   echo "Telegram Mini App is OPTIONAL. Press Enter to skip (or type 'off' to disable)."
   read -rp "Enter Mini App HTTPS URL [optional/disabled]: " input_miniapp
   [[ "\${input_miniapp,,}" == "off" || "\${input_miniapp,,}" == "none" ]] && input_miniapp=""
+  local miniapp_enabled="false"
+  [[ -n "\${input_miniapp}" ]] && miniapp_enabled="true"
+  read -rp "Enter Admin Telegram User ID(s) for /miniapp on|off [optional]: " input_admins
   umask 077
-  printf 'TELEGRAM_BOT_TOKEN="%s"\\nMINI_APP_URL="%s"\\n' "\${input_token}" "\${input_miniapp}" > "\${ENV_FILE}"
+  printf 'TELEGRAM_BOT_TOKEN="%s"\\nMINI_APP_ENABLED="%s"\\nMINI_APP_URL="%s"\\nADMIN_USER_IDS="%s"\\n' \\
+    "\${input_token}" "\${miniapp_enabled}" "\${input_miniapp}" "\${input_admins}" > "\${ENV_FILE}"
   chmod 600 "\${ENV_FILE}"
+}
+
+set_miniapp_state() {
+  require_root
+  local action="\${1:-toggle}"
+  local current="false"
+  [[ -f "\${ENV_FILE}" ]] && current="\$(grep -E '^MINI_APP_ENABLED=' "\${ENV_FILE}" | head -n1 | cut -d'=' -f2- | tr -d '\"' || true)"
+  local next="false"
+  case "\${action}" in
+    on|enable|true)   next="true" ;;
+    off|disable|false) next="false" ;;
+    *) [[ "\${current}" == "true" ]] && next="false" || next="true" ;;
+  esac
+  if [[ -f "\${ENV_FILE}" ]]; then
+    if grep -q '^MINI_APP_ENABLED=' "\${ENV_FILE}"; then
+      sed -i "s/^MINI_APP_ENABLED=.*/MINI_APP_ENABLED=\"\${next}\"/" "\${ENV_FILE}"
+    else
+      printf 'MINI_APP_ENABLED="%s"\\n' "\${next}" >> "\${ENV_FILE}"
+    fi
+    chmod 600 "\${ENV_FILE}"
+  fi
+  if [[ "\${next}" == "true" ]]; then
+    systemctl enable --now "\${SERVICE_NAME}-miniapp" 2>/dev/null || true
+    echo "[OK] Telegram Mini App is now ON."
+  else
+    systemctl stop "\${SERVICE_NAME}-miniapp" 2>/dev/null || true
+    systemctl disable "\${SERVICE_NAME}-miniapp" 2>/dev/null || true
+    echo "[OK] Telegram Mini App is now OFF."
+  fi
+  systemctl restart "\${SERVICE_NAME}" 2>/dev/null || true
 }
 
 install_systemd_service() {
@@ -637,10 +874,11 @@ show_menu() {
     echo "   5) Restart StarArz Bot"
     echo "   6) View Live Bot Logs"
     echo "   7) Update StarArz from GitHub"
-    echo "   8) Test Pillow Persian Poster Render"
+    echo "   8) Test Pillow Persian Poster Render (Speed Benchmark)"
     echo "   9) Uninstall StarArz Completely"
+    echo "  10) Toggle Telegram Mini App (ON / OFF)"
     echo "   0) Exit"
-    read -rp "Select an option [0-9]: " choice
+    read -rp "Select an option [0-10]: " choice
     case "\${choice}" in
       1) full_install ;;
       2) require_root; configure_env; systemctl restart "\${SERVICE_NAME}" || true ;;
@@ -651,6 +889,7 @@ show_menu() {
       7) require_root; sync_repository; setup_python_env; systemctl restart "\${SERVICE_NAME}" ;;
       8) (cd "\${BOT_DIR}" && "\${VENV_DIR}/bin/python" poster_generator.py) ;;
       9) require_root; systemctl stop "\${SERVICE_NAME}" 2>/dev/null || true; rm -rf "\${INSTALL_DIR}" "\${SERVICE_FILE}" "\${BIN_LINK}" ;;
+      10) set_miniapp_state toggle ;;
       0) exit 0 ;;
     esac
   done
@@ -662,6 +901,7 @@ case "\${1:-menu}" in
   stop)    require_root; systemctl stop "\${SERVICE_NAME}" ;;
   restart) require_root; systemctl restart "\${SERVICE_NAME}" ;;
   logs)    journalctl -u "\${SERVICE_NAME}" -f -n 50 --no-pager ;;
+  miniapp) set_miniapp_state "\${2:-toggle}" ;;
   menu|*)  show_menu ;;
 esac
 `;
@@ -678,13 +918,13 @@ export function generateReadmeMarkdown(config: PosterConfig): string {
 ${STARARZ_QUICK_INSTALL_CMD}
 \`\`\`
 
-پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید تا منوی مدیریتی کامل (شروع، توقف، بروزرسانی از گیت‌هاب، تنظیم توکن، مشاهده لاگ زنده و تست پوستر Pillow) باز شود.
+پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید تا منوی مدیریتی کامل (شروع، توقف، بروزرسانی از گیت‌هاب، تنظیم توکن، خاموش/روشن کردن مینی‌اپ، مشاهده لاگ زنده و بنچمارک سرعت تولید پوستر) باز شود.
 
 ## امکانات اصلی
 - قیمت لحظه‌ای واقعی رمزارزها و تتر مستقیم از **API رسمی بیت‌پین** (\`docs.bitpin.ir\`) و ارزهای بازار آزاد، طلا و سکه از **TGJU** (۳۸ ارز و دارایی)
-- رندر خودکار پوستر فارسی کاملاً راست‌چین با کتابخانه **Pillow + HarfBuzz/Raqm**، **لوگوی شفاف StarArz** (\`assets/stararz_logo.png\`) و فونت \`${config.fontFamilyName}\` در ابعاد \`${config.width}×${config.height}\`
-- **دریافت خودکار آیدی ربات (\`@username\`) از توکن تلگرام** بدون نیاز به تنظیم دستی
-- **مینی‌اپ تلگرام کاملاً دلبخواهی** همراه با سرور سبک \`miniapp_server.py\` برای اجرا پشت Nginx/Caddy روی دامنه HTTPS شما
+- **تولید فوق‌سریع پوستر فارسی راست‌چین**: پیش‌پردازش و کش قالب پایه، لوگو و فونت \`${config.fontFamilyName}\` در رم (\`${config.width}×${config.height}\`) + همگام‌سازی پس‌زمینه نرخ‌ها + کش \`file_id\` تلگرام برای ارسال آنی
+- **لوگوی شفاف StarArz** (\`assets/stararz_logo.png\`) و **دریافت خودکار آیدی ربات (\`@username\`) از توکن تلگرام**
+- **خاموش و روشن کردن آنی مینی‌اپ تلگرام**: از طریق گزینه ۱۰ منوی \`stararz\`، دستور \`stararz miniapp on|off\` یا دستور \`/miniapp on|off\` داخل خود تلگرام
 - فعال در گروه‌های تلگرام با تشخیص هوشمند نام ارز، دکمه کپی تک‌کلیکی (\`CopyTextButton\`) و ضداسپم
 
 ## تنظیمات BotFather

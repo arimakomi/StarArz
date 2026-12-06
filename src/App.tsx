@@ -355,6 +355,9 @@ export default function App() {
               posterConfig={posterConfig}
               groupSettings={groupSettings}
               onSelectCurrencyForStudio={setSelectedStudioCurrency}
+              onToggleMiniApp={(enabled) =>
+                setGroupSettings((prev) => ({ ...prev, includeMiniAppButton: enabled }))
+              }
             />
           )}
 

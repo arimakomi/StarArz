@@ -64,14 +64,19 @@ test('checkGroupCooldown prevents spam within configured window and allows after
   assert.equal(otherCurrency.allowed, true);
 });
 
-test('buildCurrencyInlineKeyboard includes Telegram Mini App (web_app) and CopyTextButton', () => {
+test('buildCurrencyInlineKeyboard includes Telegram Mini App when enabled and omits it when disabled', () => {
   const usd = INITIAL_CURRENCIES[0];
-  const rows = buildCurrencyInlineKeyboard(usd, DEFAULT_GROUP_SETTINGS, false);
-  const flat = rows.flat();
+  const rowsOn = buildCurrencyInlineKeyboard(usd, { ...DEFAULT_GROUP_SETTINGS, includeMiniAppButton: true }, false);
+  const flatOn = rowsOn.flat();
 
-  assert.ok(flat.some((btn) => btn.type === 'copy_text' && btn.copyText?.includes('دلار آمریکا')));
-  assert.ok(flat.some((btn) => btn.type === 'web_app' && btn.webAppAction === 'USD'));
-  assert.ok(flat.some((btn) => btn.type === 'callback' && btn.callbackData === 'rate:USD'));
+  assert.ok(flatOn.some((btn) => btn.type === 'copy_text' && btn.copyText?.includes('دلار آمریکا')));
+  assert.ok(flatOn.some((btn) => btn.type === 'web_app' && btn.webAppAction === 'USD'));
+  assert.ok(flatOn.some((btn) => btn.type === 'callback' && btn.callbackData === 'rate:USD'));
+
+  const rowsOff = buildCurrencyInlineKeyboard(usd, { ...DEFAULT_GROUP_SETTINGS, includeMiniAppButton: false }, false);
+  const flatOff = rowsOff.flat();
+  assert.equal(flatOff.some((btn) => btn.type === 'web_app'), false);
+  assert.ok(flatOff.some((btn) => btn.type === 'copy_text'));
 });
 
 test('convertCurrencyAmount accurately converts between fiat and Toman', () => {
@@ -85,18 +90,25 @@ test('convertCurrencyAmount accurately converts between fiat and Toman', () => {
   assert.equal(toPersianDigits('2026'), '۲۰۲۶');
 });
 
-test('pythonGenerator embeds custom poster dimensions, HAS_RAQM Persian RTL fix, auto get_me handle, and optional Mini App', () => {
+test('pythonGenerator embeds fast pre-baked poster cache, file_id cache, background sync, and /miniapp ON/OFF toggle', () => {
   const customPoster = { ...DEFAULT_POSTER_CONFIG, width: 1080, height: 1350, channelHandle: '@TestArzBot' };
   const posterPy = generatePosterPythonScript(customPoster);
   assert.ok(posterPy.includes('DEFAULT_WIDTH = 1080'));
   assert.ok(posterPy.includes('DEFAULT_HEIGHT = 1350'));
   assert.ok(posterPy.includes('HAS_RAQM = bool(features.check("raqm"))'));
   assert.ok(posterPy.includes('direction="rtl"'));
-  assert.ok(posterPy.includes('from PIL import Image'));
+  assert.ok(posterPy.includes('_BASE_TEMPLATE_CACHE'));
+  assert.ok(posterPy.includes('@lru_cache'));
+  assert.ok(posterPy.includes('prewarm_poster_templates'));
+  assert.ok(posterPy.includes('quality=85, subsampling=1'));
 
   const botPy = generateTelegramBotPythonScript(customPoster, DEFAULT_GROUP_SETTINGS, INITIAL_CURRENCIES);
   assert.ok(botPy.includes('await app.bot.get_me()'));
   assert.ok(botPy.includes('MINI_APP_ENABLED'));
+  assert.ok(botPy.includes('miniapp_command'));
+  assert.ok(botPy.includes('MenuButtonDefault'));
+  assert.ok(botPy.includes('_telegram_file_id_cache'));
+  assert.ok(botPy.includes('_background_market_loop'));
   assert.ok(botPy.includes('media_write_timeout(60.0)'));
   assert.ok(botPy.includes('CopyTextButton'));
   assert.ok(botPy.includes('GROUP_COOLDOWN_SECONDS = 10'));
@@ -111,7 +123,7 @@ test('expanded 33-currency catalog detects regional currencies, coins, and crypt
   assert.equal(detectCurrencyFromMessage('درام ارمنستان', INITIAL_CURRENCIES)?.currency.code, 'AMD');
 });
 
-test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu, and secure .env', () => {
+test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu, Mini App toggle, and secure .env', () => {
   assert.equal(STARARZ_REPO_URL, 'https://github.com/arimakomi/StarArz');
   assert.ok(STARARZ_QUICK_INSTALL_CMD.includes('arimakomi/StarArz/main/install.sh'));
 
@@ -123,12 +135,17 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(installer.includes('show_menu'));
   assert.ok(installer.includes('Acquire::Check-Date=false'));
   assert.ok(installer.includes('Telegram Mini App is OPTIONAL'));
+  assert.ok(installer.includes('MINI_APP_ENABLED'));
+  assert.ok(installer.includes('set_miniapp_state'));
+  assert.ok(installer.includes('Toggle Telegram Mini App'));
+  assert.ok(installer.includes('miniapp) set_miniapp_state'));
 
   const readme = generateReadmeMarkdown(DEFAULT_POSTER_CONFIG);
   assert.ok(readme.includes('StarArz'));
   assert.ok(readme.includes(STARARZ_QUICK_INSTALL_CMD));
   assert.ok(readme.includes('/setprivacy'));
   assert.ok(readme.includes('stararz_logo.png'));
+  assert.ok(readme.includes('/miniapp on|off'));
 });
 
 test('Bitpin market parser maps USDT, BTC, GRAM_IRT (TON), and PAXG directly in Toman', async () => {

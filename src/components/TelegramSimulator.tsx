@@ -10,6 +10,7 @@ import {
   Share2,
   Users,
   MessageSquare,
+  Power,
 } from 'lucide-react';
 import {
   CurrencyCategory,
@@ -40,6 +41,7 @@ interface TelegramSimulatorProps {
   posterConfig: PosterConfig;
   groupSettings: GroupBotSettings;
   onSelectCurrencyForStudio: (code: string) => void;
+  onToggleMiniApp?: (enabled: boolean) => void;
 }
 
 type ChatRoom = 'private' | 'group';
@@ -58,6 +60,7 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
   posterConfig,
   groupSettings,
   onSelectCurrencyForStudio,
+  onToggleMiniApp,
 }) => {
   const [activeRoom, setActiveRoom] = useState<ChatRoom>('private');
   const [inputValue, setInputValue] = useState<string>('');
@@ -104,6 +107,24 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeMessages.length, activeRoom]);
+
+  useEffect(() => {
+    if (!groupSettings.includeMiniAppButton && miniAppOpen) {
+      setMiniAppOpen(false);
+    }
+  }, [groupSettings.includeMiniAppButton, miniAppOpen]);
+
+  const handleToggleMiniAppState = (nextEnabled: boolean) => {
+    onToggleMiniApp?.(nextEnabled);
+    if (!nextEnabled) {
+      setMiniAppOpen(false);
+    }
+    showToast(
+      nextEnabled
+        ? 'مینی‌اپ تلگرام فعال شد (دکمه‌های وب‌اپ و منوی چت نمایش داده می‌شوند).'
+        : 'مینی‌اپ تلگرام خاموش شد (دکمه‌های وب‌اپ از منو و کیبورد حذف شدند).',
+    );
+  };
 
   const currencyByCode = useMemo(() => {
     const map = new Map<string, CurrencyRate>();
@@ -170,6 +191,40 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
     // Check slash commands in private chat
     if (!isGroup && trimmed === '/start') {
       pushMessage('private', buildWelcomePayload(posterConfig, nowTime));
+      return;
+    }
+
+    if (!isGroup && trimmed.toLowerCase().startsWith('/miniapp')) {
+      const arg = trimmed.toLowerCase().replace('/miniapp', '').trim();
+      if (arg === 'on' || arg === 'enable' || arg === 'فعال') {
+        handleToggleMiniAppState(true);
+        pushMessage('private', {
+          id: `bot-miniapp-on-${Date.now()}`,
+          sender: 'bot',
+          senderName: 'ارزنگار',
+          text: 'مینی‌اپ تلگرام فعال شد. دکمه‌های وب‌اپ و منوی پایین چت مجدداً فعال هستند.',
+          timestamp: nowTime,
+        });
+        return;
+      }
+      if (arg === 'off' || arg === 'disable' || arg === 'خاموش') {
+        handleToggleMiniAppState(false);
+        pushMessage('private', {
+          id: `bot-miniapp-off-${Date.now()}`,
+          sender: 'bot',
+          senderName: 'ارزنگار',
+          text: 'مینی‌اپ تلگرام خاموش شد. دکمه‌های وب‌اپ از کیبورد، زیر پوسترها و منوی چت حذف شدند.',
+          timestamp: nowTime,
+        });
+        return;
+      }
+      pushMessage('private', {
+        id: `bot-miniapp-st-${Date.now()}`,
+        sender: 'bot',
+        senderName: 'ارزنگار',
+        text: `وضعیت فعلی مینی‌اپ: ${groupSettings.includeMiniAppButton ? 'فعال' : 'خاموش'}\nبرای تغییر وضعیت ارسال کنید:\n/miniapp on\n/miniapp off`,
+        timestamp: nowTime,
+      });
       return;
     }
 
@@ -348,14 +403,32 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setMiniAppOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <AppWindow className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>اجرای مینی‌اپ</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              aria-pressed={groupSettings.includeMiniAppButton}
+              onClick={() => handleToggleMiniAppState(!groupSettings.includeMiniAppButton)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                groupSettings.includeMiniAppButton
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+              }`}
+            >
+              <Power className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{groupSettings.includeMiniAppButton ? 'مینی‌اپ: فعال' : 'مینی‌اپ: خاموش'}</span>
+            </button>
+
+            {groupSettings.includeMiniAppButton && (
+              <button
+                type="button"
+                onClick={() => setMiniAppOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <AppWindow className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>اجرای مینی‌اپ</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Telegram Chat Frame */}
@@ -468,40 +541,47 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
                   {/* Telegram Inline Keyboard Attached Directly Below Message */}
                   {msg.inlineKeyboard && msg.inlineKeyboard.length > 0 && (
                     <div className="mt-1.5 w-[92%] sm:w-[84%] space-y-1">
-                      {msg.inlineKeyboard.map((row, rowIdx) => (
-                        <div
-                          key={`${msg.id}-row-${rowIdx}`}
-                          className="grid gap-1"
-                          style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
-                        >
-                          {row.map((btn, btnIdx) => (
-                            <button
-                              key={`${msg.id}-btn-${rowIdx}-${btnIdx}`}
-                              type="button"
-                              onClick={() => handleInlineButtonClick(btn)}
-                              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer truncate ${
-                                btn.accent === 'primary'
-                                  ? 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600'
-                                  : 'bg-white/95 hover:bg-slate-50 text-slate-800 border-slate-300/80'
-                              }`}
-                            >
-                              {btn.type === 'copy_text' && (
-                                <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              )}
-                              {btn.type === 'web_app' && (
-                                <AppWindow className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              )}
-                              {btn.type === 'switch_inline' && (
-                                <Share2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              )}
-                              {btn.type === 'callback' && btn.callbackData?.startsWith('rate:') && (
-                                <RefreshCw className="w-3 h-3 shrink-0 opacity-70" aria-hidden="true" />
-                              )}
-                              <span className="truncate">{btn.text}</span>
-                            </button>
-                          ))}
-                        </div>
-                      ))}
+                      {msg.inlineKeyboard
+                        .map((row) =>
+                          groupSettings.includeMiniAppButton
+                            ? row
+                            : row.filter((btn) => btn.type !== 'web_app'),
+                        )
+                        .filter((row) => row.length > 0)
+                        .map((row, rowIdx) => (
+                          <div
+                            key={`${msg.id}-row-${rowIdx}`}
+                            className="grid gap-1"
+                            style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
+                          >
+                            {row.map((btn, btnIdx) => (
+                              <button
+                                key={`${msg.id}-btn-${rowIdx}-${btnIdx}`}
+                                type="button"
+                                onClick={() => handleInlineButtonClick(btn)}
+                                className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer truncate ${
+                                  btn.accent === 'primary'
+                                    ? 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600'
+                                    : 'bg-white/95 hover:bg-slate-50 text-slate-800 border-slate-300/80'
+                                }`}
+                              >
+                                {btn.type === 'copy_text' && (
+                                  <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                )}
+                                {btn.type === 'web_app' && (
+                                  <AppWindow className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                )}
+                                {btn.type === 'switch_inline' && (
+                                  <Share2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                )}
+                                {btn.type === 'callback' && btn.callbackData?.startsWith('rate:') && (
+                                  <RefreshCw className="w-3 h-3 shrink-0 opacity-70" aria-hidden="true" />
+                                )}
+                                <span className="truncate">{btn.text}</span>
+                              </button>
+                            ))}
+                          </div>
+                        ))}
                     </div>
                   )}
                 </div>
@@ -537,7 +617,7 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
             }}
             className="flex items-center gap-2 px-3 py-2.5 bg-white border-t border-slate-200 shrink-0"
           >
-            {activeRoom === 'private' && (
+            {activeRoom === 'private' && groupSettings.includeMiniAppButton && (
               <button
                 type="button"
                 onClick={() => setMiniAppOpen(true)}
@@ -592,29 +672,33 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
           {/* Persistent Private Reply Keyboard */}
           {activeRoom === 'private' && showReplyKeyboard && (
             <div className="p-1.5 bg-slate-100 border-t border-slate-200 space-y-1 shrink-0">
-              {MAIN_REPLY_KEYBOARD.map((row, idx) => (
-                <div
-                  key={`rk-row-${idx}`}
-                  className="grid gap-1"
-                  style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
-                >
-                  {row.map((btn) => (
-                    <button
-                      key={btn.action}
-                      type="button"
-                      onClick={() => handleReplyButtonClick(btn.action, btn.text)}
-                      className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg border transition-colors cursor-pointer truncate ${
-                        btn.isWebApp
-                          ? 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600 font-semibold'
-                          : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-200'
-                      }`}
-                    >
-                      {btn.isWebApp && <AppWindow className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-                      <span className="truncate">{btn.text}</span>
-                    </button>
-                  ))}
-                </div>
-              ))}
+              {MAIN_REPLY_KEYBOARD.map((row) =>
+                groupSettings.includeMiniAppButton ? row : row.filter((btn) => !btn.isWebApp),
+              )
+                .filter((row) => row.length > 0)
+                .map((row, idx) => (
+                  <div
+                    key={`rk-row-${idx}`}
+                    className="grid gap-1"
+                    style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
+                  >
+                    {row.map((btn) => (
+                      <button
+                        key={btn.action}
+                        type="button"
+                        onClick={() => handleReplyButtonClick(btn.action, btn.text)}
+                        className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg border transition-colors cursor-pointer truncate ${
+                          btn.isWebApp
+                            ? 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600 font-semibold'
+                            : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-200'
+                        }`}
+                      >
+                        {btn.isWebApp && <AppWindow className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                        <span className="truncate">{btn.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                ))}
             </div>
           )}
 
@@ -650,16 +734,32 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
               <div>
                 <p className="font-semibold text-slate-900">اجرای مینی‌اپ داخل تلگرام (WebAppInfo)</p>
                 <p className="mt-0.5 text-slate-600 leading-5">
-                  دکمه شیشه‌ای، منو پایین چت (MenuButtonWebApp) و کیبورد اصلی همگی مبدل و نرخ‌سنج تعاملی را بدون خروج از تلگرام اجرا می‌کنند.
+                  هر زمان می‌توانید مینی‌اپ را از اینجا، با دستور <span dir="ltr" className="font-mono">/miniapp on|off</span> در تلگرام یا گزینه ۱۰ منوی <span dir="ltr" className="font-mono">stararz</span> روشن یا خاموش کنید.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setMiniAppOpen(true)}
-                className="px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                آزمایش
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  aria-pressed={groupSettings.includeMiniAppButton}
+                  onClick={() => handleToggleMiniAppState(!groupSettings.includeMiniAppButton)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    groupSettings.includeMiniAppButton
+                      ? 'text-emerald-800 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                      : 'text-slate-700 bg-slate-100 border-slate-200 hover:bg-slate-200'
+                  }`}
+                >
+                  {groupSettings.includeMiniAppButton ? 'خاموش کردن' : 'فعال کردن'}
+                </button>
+                {groupSettings.includeMiniAppButton && (
+                  <button
+                    type="button"
+                    onClick={() => setMiniAppOpen(true)}
+                    className="px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    آزمایش
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="py-3 flex items-start justify-between gap-4">
