@@ -7,8 +7,14 @@
 
 set -euo pipefail
 
-REPO_URL="https://github.com/arimakomi/StarArz.git"
-RAW_INSTALLER_URL="https://raw.githubusercontent.com/arimakomi/StarArz/main/install.sh"
+REPO_OWNER="arimakomi"
+REPO_NAME="StarArz"
+REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
+RAW_INSTALLER_URL="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh"
+TARBALL_URLS=(
+  "https://codeload.github.com/${REPO_OWNER}/${REPO_NAME}/tar.gz/refs/heads/main"
+  "https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/main.tar.gz"
+)
 INSTALL_DIR="/opt/stararz"
 BOT_DIR="${INSTALL_DIR}/bot-python"
 VENV_DIR="${INSTALL_DIR}/.venv"
@@ -100,15 +106,90 @@ install_system_packages() {
 }
 
 sync_repository() {
-  if [[ -d "${INSTALL_DIR}/.git" ]]; then
-    log_info "Updating existing StarArz repository in ${INSTALL_DIR}..."
-    git -C "${INSTALL_DIR}" fetch --all --quiet
-    git -C "${INSTALL_DIR}" reset --hard origin/main --quiet || git -C "${INSTALL_DIR}" pull --ff-only --quiet
-  else
-    log_info "Cloning StarArz from ${REPO_URL}..."
-    rm -rf "${INSTALL_DIR}"
-    git clone --depth 1 "${REPO_URL}" "${INSTALL_DIR}"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local has_env_backup=0
+
+  if [[ -f "${ENV_FILE}" ]]; then
+    cp -p "${ENV_FILE}" "${tmp_dir}/.env.bak"
+    chmod 600 "${tmp_dir}/.env.bak"
+    has_env_backup=1
   fi
+
+  local synced=0
+  if [[ -d "${INSTALL_DIR}/.git" ]]; then
+    log_info "Updating existing StarArz repository in ${INSTALL_DIR} (HTTP/1.1)..."
+    if git -C "${INSTALL_DIR}" \
+        -c http.version=HTTP/1.1 \
+        -c http.postBuffer=524288000 \
+        -c http.lowSpeedLimit=1000 \
+        -c http.lowSpeedTime=15 \
+        fetch --depth 1 origin main --quiet 2>/dev/null; then
+      git -C "${INSTALL_DIR}" reset --hard origin/main --quiet
+      synced=1
+    fi
+  elif [[ ! -d "${INSTALL_DIR}" ]]; then
+    log_info "Cloning StarArz from ${REPO_URL} (HTTP/1.1)..."
+    if git -c http.version=HTTP/1.1 \
+        -c http.postBuffer=524288000 \
+        -c http.lowSpeedLimit=1000 \
+        -c http.lowSpeedTime=15 \
+        clone --depth 1 "${REPO_URL}" "${INSTALL_DIR}" 2>/dev/null; then
+      synced=1
+    fi
+  fi
+
+  if [[ "${synced}" -ne 1 ]]; then
+    log_warn "Git TLS/GnuTLS handshake failed — falling back to OpenSSL curl tarball download (IPv4 + HTTP/1.1)..."
+    local archive="${tmp_dir}/stararz.tar.gz"
+    local downloaded=0
+    local url
+    for url in "${TARBALL_URLS[@]}"; do
+      log_info "Downloading from ${url} ..."
+      if curl -4fsSL --http1.1 --tlsv1.2 --connect-timeout 15 --max-time 90 --retry 3 --retry-delay 2 "${url}" -o "${archive}"; then
+        if tar -tzf "${archive}" >/dev/null 2>&1; then
+          downloaded=1
+          break
+        fi
+      fi
+    done
+
+    if [[ "${downloaded}" -ne 1 ]]; then
+      rm -rf "${tmp_dir}"
+      log_err "Could not download StarArz from GitHub. Try: bash <(curl -4Ls --http1.1 https://raw.githubusercontent.com/arimakomi/StarArz/main/update.sh)"
+      return 1
+    fi
+
+    local extract_dir="${tmp_dir}/extracted"
+    mkdir -p "${extract_dir}"
+    tar -xzf "${archive}" -C "${extract_dir}"
+    local src_root
+    src_root="$(find "${extract_dir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+    if [[ -z "${src_root}" || ! -d "${src_root}/bot-python" ]]; then
+      rm -rf "${tmp_dir}"
+      log_err "Downloaded GitHub archive is incomplete."
+      return 1
+    fi
+
+    mkdir -p "${INSTALL_DIR}" "${BOT_DIR}"
+    cp -af "${src_root}/install.sh" "${INSTALL_DIR}/install.sh"
+    [[ -f "${src_root}/update.sh" ]] && cp -af "${src_root}/update.sh" "${INSTALL_DIR}/update.sh"
+    [[ -f "${src_root}/README.md" ]] && cp -af "${src_root}/README.md" "${INSTALL_DIR}/README.md"
+    cp -af "${src_root}/bot-python/." "${BOT_DIR}/"
+    if [[ -d "${src_root}/src/assets/images" ]]; then
+      mkdir -p "${INSTALL_DIR}/src/assets/images"
+      cp -af "${src_root}/src/assets/images/." "${INSTALL_DIR}/src/assets/images/"
+    fi
+    log_ok "Files synced cleanly via HTTPS tarball (preserving .venv and .env)."
+  fi
+
+  if [[ "${has_env_backup}" -eq 1 ]]; then
+    mkdir -p "${BOT_DIR}"
+    cp -p "${tmp_dir}/.env.bak" "${ENV_FILE}"
+    chmod 600 "${ENV_FILE}"
+  fi
+  rm -rf "${tmp_dir}"
+  [[ -f "${INSTALL_DIR}/update.sh" ]] && chmod +x "${INSTALL_DIR}/update.sh"
   log_ok "Repository ready at ${INSTALL_DIR}."
 }
 
@@ -132,12 +213,12 @@ download_persian_fonts() {
 
   if [[ ! -f "${font_dir}/Vazirmatn-Bold.ttf" ]]; then
     log_info "Downloading Vazirmatn-Bold.ttf Persian font..."
-    curl -fsSL "${VAZIR_BOLD_URL}" -o "${font_dir}/Vazirmatn-Bold.ttf" || log_warn "Could not download Vazirmatn-Bold.ttf; fallback font will be used."
+    curl -4fsSL --http1.1 "${VAZIR_BOLD_URL}" -o "${font_dir}/Vazirmatn-Bold.ttf" || log_warn "Could not download Vazirmatn-Bold.ttf; fallback font will be used."
   fi
 
   if [[ ! -f "${font_dir}/Vazirmatn-Regular.ttf" ]]; then
     log_info "Downloading Vazirmatn-Regular.ttf Persian font..."
-    curl -fsSL "${VAZIR_REG_URL}" -o "${font_dir}/Vazirmatn-Regular.ttf" || log_warn "Could not download Vazirmatn-Regular.ttf; fallback font will be used."
+    curl -4fsSL --http1.1 "${VAZIR_REG_URL}" -o "${font_dir}/Vazirmatn-Regular.ttf" || log_warn "Could not download Vazirmatn-Regular.ttf; fallback font will be used."
   fi
 
   # Copy generated base posters if present in repo assets
@@ -275,9 +356,10 @@ EOF
 install_cli_shortcut() {
   if [[ -f "${INSTALL_DIR}/install.sh" ]]; then
     chmod +x "${INSTALL_DIR}/install.sh"
+    [[ -f "${INSTALL_DIR}/update.sh" ]] && chmod +x "${INSTALL_DIR}/update.sh"
     ln -sf "${INSTALL_DIR}/install.sh" "${BIN_LINK}"
   else
-    curl -fsSL "${RAW_INSTALLER_URL}" -o "${BIN_LINK}"
+    curl -4fsSL --http1.1 "${RAW_INSTALLER_URL}" -o "${BIN_LINK}"
     chmod +x "${BIN_LINK}"
   fi
   log_ok "Global command '${BOLD}stararz${NC}' installed. Run '${CYAN}stararz${NC}' anytime to open this menu."

@@ -3,8 +3,10 @@ import { Check, Copy, Download, FileCode2, Terminal } from 'lucide-react';
 import { CurrencyRate, GroupBotSettings, PosterConfig } from '../lib/currencyData';
 import {
   STARARZ_QUICK_INSTALL_CMD,
+  STARARZ_QUICK_UPDATE_CMD,
   STARARZ_REPO_URL,
   generateLinuxInstallerScript,
+  generateLinuxUpdaterScript,
   generatePosterPythonScript,
   generateReadmeMarkdown,
   generateRequirementsTxt,
@@ -22,7 +24,7 @@ interface PythonCodeStudioProps {
   };
 }
 
-type CodeTabId = 'installer' | 'readme' | 'poster' | 'bot' | 'requirements' | 'guide';
+type CodeTabId = 'installer' | 'updater' | 'readme' | 'poster' | 'bot' | 'requirements' | 'guide';
 
 export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
   currencies,
@@ -33,8 +35,10 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
   const [activeTab, setActiveTab] = useState<CodeTabId>('installer');
   const [copiedTab, setCopiedTab] = useState<CodeTabId | null>(null);
   const [copiedQuickCmd, setCopiedQuickCmd] = useState<boolean>(false);
+  const [copiedUpdateCmd, setCopiedUpdateCmd] = useState<boolean>(false);
 
   const installerCode = useMemo(() => generateLinuxInstallerScript(posterConfig), [posterConfig]);
+  const updaterCode = useMemo(() => generateLinuxUpdaterScript(), []);
   const readmeCode = useMemo(() => generateReadmeMarkdown(posterConfig), [posterConfig]);
   const posterCode = useMemo(() => generatePosterPythonScript(posterConfig), [posterConfig]);
   const botCode = useMemo(
@@ -47,6 +51,8 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
     switch (activeTab) {
       case 'installer':
         return { filename: 'install.sh', pathLabel: 'install.sh', langLabel: 'UTF-8 · Bash (Ubuntu / Debian / RHEL)', content: installerCode };
+      case 'updater':
+        return { filename: 'update.sh', pathLabel: 'update.sh', langLabel: 'UTF-8 · Bash (OpenSSL Tarball Fallback)', content: updaterCode };
       case 'readme':
         return { filename: 'README.md', pathLabel: 'README.md', langLabel: 'UTF-8 · Markdown (GitHub)', content: readmeCode };
       case 'poster':
@@ -56,7 +62,7 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
       default:
         return { filename: 'requirements.txt', pathLabel: 'bot-python/requirements.txt', langLabel: 'UTF-8 · Pip Requirements', content: requirementsCode };
     }
-  }, [activeTab, installerCode, readmeCode, posterCode, botCode, requirementsCode]);
+  }, [activeTab, installerCode, updaterCode, readmeCode, posterCode, botCode, requirementsCode]);
 
   const handleCopy = async () => {
     try {
@@ -76,6 +82,16 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
     }
     setCopiedQuickCmd(true);
     setTimeout(() => setCopiedQuickCmd(false), 1800);
+  };
+
+  const handleCopyUpdateCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(STARARZ_QUICK_UPDATE_CMD);
+    } catch {
+      // ignore clipboard errors in restricted frames
+    }
+    setCopiedUpdateCmd(true);
+    setTimeout(() => setCopiedUpdateCmd(false), 1800);
   };
 
   const handleDownload = () => {
@@ -131,6 +147,44 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
         >
           <code>{STARARZ_QUICK_INSTALL_CMD}</code>
         </pre>
+
+        {/* Quick One-Line Updater (Bypasses Ubuntu Git/GnuTLS Handshake Errors) */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                بروزرسانی سریع یک‌خطی (<span dir="ltr" className="font-mono text-emerald-700">update.sh</span> — رفع خطای Git / GnuTLS)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                جایگزین سریع گزینه ۷ در صورت خطای <span dir="ltr" className="font-mono text-slate-700">gnutls_handshake() failed</span> · دریافت امن با OpenSSL و حفظ کامل <span dir="ltr" className="font-mono">.env</span> و <span dir="ltr" className="font-mono">.venv</span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyUpdateCommand}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copiedUpdateCmd ? (
+                <>
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>لینک آپدیت کپی شد</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>کپی دستور آپدیت سریع</span>
+                </>
+              )}
+            </button>
+          </div>
+          <pre
+            dir="ltr"
+            data-testid="quick-update-command"
+            className="px-4 py-3 rounded-xl bg-slate-950 text-sky-300 font-mono text-xs overflow-x-auto"
+          >
+            <code>{STARARZ_QUICK_UPDATE_CMD}</code>
+          </pre>
+        </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
           <span>اجرای منوی تعاملی پس از نصب: <strong dir="ltr" className="font-mono text-slate-800">stararz</strong></span>
@@ -192,6 +246,7 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
         >
           {[
             { id: 'installer' as const, label: 'install.sh (نصب‌کننده لینوکس stararz)' },
+            { id: 'updater' as const, label: 'update.sh (آپدیت سریع بدون خطای Git)' },
             { id: 'readme' as const, label: 'README.md (گیت‌هاب)' },
             { id: 'poster' as const, label: 'poster_generator.py (Pillow فارسی)' },
             { id: 'bot' as const, label: 'bot.py (ربات + مینی‌اپ + گروه)' },

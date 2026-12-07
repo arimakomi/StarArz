@@ -16,8 +16,10 @@ import {
 } from './botEngine';
 import {
   STARARZ_QUICK_INSTALL_CMD,
+  STARARZ_QUICK_UPDATE_CMD,
   STARARZ_REPO_URL,
   generateLinuxInstallerScript,
+  generateLinuxUpdaterScript,
   generatePosterPythonScript,
   generateReadmeMarkdown,
   generateTelegramBotPythonScript,
@@ -129,6 +131,8 @@ test('expanded 33-currency catalog detects regional currencies, coins, and crypt
 test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu, Mini App toggle, and aaPanel/cPanel guide', () => {
   assert.equal(STARARZ_REPO_URL, 'https://github.com/arimakomi/StarArz');
   assert.ok(STARARZ_QUICK_INSTALL_CMD.includes('arimakomi/StarArz/main/install.sh'));
+  assert.ok(STARARZ_QUICK_UPDATE_CMD.includes('arimakomi/StarArz/main/update.sh'));
+  assert.ok(STARARZ_QUICK_UPDATE_CMD.includes('--http1.1'));
 
   const installer = generateLinuxInstallerScript(DEFAULT_POSTER_CONFIG);
   assert.ok(installer.includes('SERVICE_NAME="stararz"'));
@@ -137,6 +141,8 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(installer.includes('Vazirmatn-Bold.ttf'));
   assert.ok(installer.includes('show_menu'));
   assert.ok(installer.includes('Acquire::Check-Date=false'));
+  assert.ok(installer.includes('http.version=HTTP/1.1'));
+  assert.ok(installer.includes('codeload.github.com'));
   assert.ok(installer.includes('Telegram Mini App is OPTIONAL'));
   assert.ok(installer.includes('MINI_APP_ENABLED'));
   assert.ok(installer.includes('set_miniapp_state'));
@@ -146,9 +152,18 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(installer.includes('aaPanel'));
   assert.ok(installer.includes('cPanel'));
 
+  const updater = generateLinuxUpdaterScript();
+  assert.ok(updater.includes('http.version=HTTP/1.1'));
+  assert.ok(updater.includes('codeload.github.com'));
+  assert.ok(updater.includes('archive/refs/heads/${BRANCH}.tar.gz'));
+  assert.ok(updater.includes('curl -4fsSL --http1.1 --tlsv1.2'));
+  assert.ok(updater.includes('chmod 600 "${ENV_FILE}"'));
+  assert.ok(updater.includes('systemctl restart "${SERVICE_NAME}"'));
+
   const readme = generateReadmeMarkdown(DEFAULT_POSTER_CONFIG);
   assert.ok(readme.includes('StarArz'));
   assert.ok(readme.includes(STARARZ_QUICK_INSTALL_CMD));
+  assert.ok(readme.includes(STARARZ_QUICK_UPDATE_CMD));
   assert.ok(readme.includes('/setprivacy'));
   assert.ok(readme.includes('stararz panel'));
   assert.ok(readme.includes('passenger_wsgi.py'));

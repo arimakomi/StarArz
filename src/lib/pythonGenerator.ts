@@ -3,6 +3,8 @@ import { CurrencyRate, GroupBotSettings, PosterConfig } from './currencyData';
 export const STARARZ_REPO_URL = 'https://github.com/arimakomi/StarArz';
 export const STARARZ_QUICK_INSTALL_CMD =
   'bash <(curl -Ls https://raw.githubusercontent.com/arimakomi/StarArz/main/install.sh)';
+export const STARARZ_QUICK_UPDATE_CMD =
+  'bash <(curl -4Ls --http1.1 https://raw.githubusercontent.com/arimakomi/StarArz/main/update.sh)';
 
 export function generatePosterPythonScript(config: PosterConfig): string {
   const safeHandle = config.channelHandle.replace(/["'\\]/g, '');
@@ -784,13 +786,65 @@ install_system_packages() {
 }
 
 sync_repository() {
-  if [[ -d "\${INSTALL_DIR}/.git" ]]; then
-    git -C "\${INSTALL_DIR}" fetch --all --quiet
-    git -C "\${INSTALL_DIR}" reset --hard origin/main --quiet
-  else
-    rm -rf "\${INSTALL_DIR}"
-    git clone --depth 1 "\${REPO_URL}" "\${INSTALL_DIR}"
+  local tmp_dir
+  tmp_dir="\$(mktemp -d)"
+  local has_env_backup=0
+  if [[ -f "\${ENV_FILE}" ]]; then
+    cp -p "\${ENV_FILE}" "\${tmp_dir}/.env.bak"
+    chmod 600 "\${tmp_dir}/.env.bak"
+    has_env_backup=1
   fi
+
+  local synced=0
+  if [[ -d "\${INSTALL_DIR}/.git" ]]; then
+    if git -C "\${INSTALL_DIR}" -c http.version=HTTP/1.1 -c http.postBuffer=524288000 fetch --depth 1 origin main --quiet 2>/dev/null; then
+      git -C "\${INSTALL_DIR}" reset --hard origin/main --quiet
+      synced=1
+    fi
+  elif [[ ! -d "\${INSTALL_DIR}" ]]; then
+    if git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone --depth 1 "\${REPO_URL}" "\${INSTALL_DIR}" 2>/dev/null; then
+      synced=1
+    fi
+  fi
+
+  if [[ "\${synced}" -ne 1 ]]; then
+    echo "[WARN] Git TLS/GnuTLS handshake failed — falling back to OpenSSL curl tarball (IPv4 + HTTP/1.1)..."
+    local archive="\${tmp_dir}/stararz.tar.gz"
+    local downloaded=0
+    for url in \\
+      "https://codeload.github.com/arimakomi/StarArz/tar.gz/refs/heads/main" \\
+      "https://github.com/arimakomi/StarArz/archive/refs/heads/main.tar.gz"; do
+      if curl -4fsSL --http1.1 --tlsv1.2 --retry 3 --retry-delay 2 "\${url}" -o "\${archive}" && tar -tzf "\${archive}" >/dev/null 2>&1; then
+        downloaded=1
+        break
+      fi
+    done
+    if [[ "\${downloaded}" -ne 1 ]]; then
+      rm -rf "\${tmp_dir}"
+      echo "[ERROR] GitHub download failed. Run: ${STARARZ_QUICK_UPDATE_CMD}" >&2
+      return 1
+    fi
+    mkdir -p "\${tmp_dir}/extracted" "\${INSTALL_DIR}" "\${BOT_DIR}"
+    tar -xzf "\${archive}" -C "\${tmp_dir}/extracted"
+    local src_root
+    src_root="\$(find "\${tmp_dir}/extracted" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+    cp -af "\${src_root}/install.sh" "\${INSTALL_DIR}/install.sh"
+    [[ -f "\${src_root}/update.sh" ]] && cp -af "\${src_root}/update.sh" "\${INSTALL_DIR}/update.sh"
+    [[ -f "\${src_root}/README.md" ]] && cp -af "\${src_root}/README.md" "\${INSTALL_DIR}/README.md"
+    cp -af "\${src_root}/bot-python/." "\${BOT_DIR}/"
+    if [[ -d "\${src_root}/src/assets/images" ]]; then
+      mkdir -p "\${INSTALL_DIR}/src/assets/images"
+      cp -af "\${src_root}/src/assets/images/." "\${INSTALL_DIR}/src/assets/images/"
+    fi
+  fi
+
+  if [[ "\${has_env_backup}" -eq 1 ]]; then
+    mkdir -p "\${BOT_DIR}"
+    cp -p "\${tmp_dir}/.env.bak" "\${ENV_FILE}"
+    chmod 600 "\${ENV_FILE}"
+  fi
+  rm -rf "\${tmp_dir}"
+  [[ -f "\${INSTALL_DIR}/update.sh" ]] && chmod +x "\${INSTALL_DIR}/update.sh"
 }
 
 setup_python_env() {
@@ -952,6 +1006,113 @@ esac
 `;
 }
 
+export function generateLinuxUpdaterScript(): string {
+  return `#!/usr/bin/env bash
+# ==============================================================================
+# StarArz — Fast One-Line Updater (Resistant to Git/GnuTLS Handshake Errors)
+# Repository : ${STARARZ_REPO_URL}
+# Quick Run  : ${STARARZ_QUICK_UPDATE_CMD}
+# ==============================================================================
+
+set -euo pipefail
+
+REPO_OWNER="arimakomi"
+REPO_NAME="StarArz"
+BRANCH="main"
+TARBALL_URLS=(
+  "https://codeload.github.com/\${REPO_OWNER}/\${REPO_NAME}/tar.gz/refs/heads/\${BRANCH}"
+  "https://github.com/\${REPO_OWNER}/\${REPO_NAME}/archive/refs/heads/\${BRANCH}.tar.gz"
+)
+
+INSTALL_DIR="/opt/stararz"
+BOT_DIR="\${INSTALL_DIR}/bot-python"
+VENV_DIR="\${INSTALL_DIR}/.venv"
+ENV_FILE="\${BOT_DIR}/.env"
+SERVICE_NAME="stararz"
+BIN_LINK="/usr/local/bin/stararz"
+
+if [[ "\${EUID}" -ne 0 ]]; then
+  echo "[ERROR] Please run as root (sudo)." >&2
+  exit 1
+fi
+
+TMP_BACKUP_DIR="\$(mktemp -d)"
+trap 'rm -rf "\${TMP_BACKUP_DIR}"' EXIT
+
+if [[ -f "\${ENV_FILE}" ]]; then
+  cp -p "\${ENV_FILE}" "\${TMP_BACKUP_DIR}/.env.bak"
+  chmod 600 "\${TMP_BACKUP_DIR}/.env.bak"
+fi
+
+update_via_git() {
+  [[ -d "\${INSTALL_DIR}/.git" ]] || return 1
+  if git -C "\${INSTALL_DIR}" \\
+      -c http.version=HTTP/1.1 \\
+      -c http.postBuffer=524288000 \\
+      -c http.lowSpeedLimit=1000 \\
+      -c http.lowSpeedTime=15 \\
+      fetch --depth 1 origin "\${BRANCH}" --quiet 2>/dev/null; then
+    git -C "\${INSTALL_DIR}" reset --hard "origin/\${BRANCH}" --quiet
+    echo "[OK] Updated via Git (HTTP/1.1)."
+    return 0
+  fi
+  return 1
+}
+
+update_via_tarball() {
+  echo "[WARN] Git TLS/GnuTLS handshake failed — switching to OpenSSL curl tarball (IPv4 + HTTP/1.1)..."
+  local archive="\${TMP_BACKUP_DIR}/stararz.tar.gz"
+  local downloaded=0
+  for url in "\${TARBALL_URLS[@]}"; do
+    if curl -4fsSL --http1.1 --tlsv1.2 --connect-timeout 15 --max-time 90 --retry 3 --retry-delay 2 "\${url}" -o "\${archive}"; then
+      if tar -tzf "\${archive}" >/dev/null 2>&1; then
+        downloaded=1
+        break
+      fi
+    fi
+  done
+  if [[ "\${downloaded}" -ne 1 ]]; then
+    echo "[ERROR] Could not download StarArz archive from GitHub." >&2
+    exit 1
+  fi
+
+  mkdir -p "\${TMP_BACKUP_DIR}/extracted" "\${INSTALL_DIR}" "\${BOT_DIR}"
+  tar -xzf "\${archive}" -C "\${TMP_BACKUP_DIR}/extracted"
+  local src_root
+  src_root="\$(find "\${TMP_BACKUP_DIR}/extracted" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  cp -af "\${src_root}/install.sh" "\${INSTALL_DIR}/install.sh"
+  [[ -f "\${src_root}/update.sh" ]] && cp -af "\${src_root}/update.sh" "\${INSTALL_DIR}/update.sh"
+  [[ -f "\${src_root}/README.md" ]] && cp -af "\${src_root}/README.md" "\${INSTALL_DIR}/README.md"
+  cp -af "\${src_root}/bot-python/." "\${BOT_DIR}/"
+  if [[ -d "\${src_root}/src/assets/images" ]]; then
+    mkdir -p "\${INSTALL_DIR}/src/assets/images"
+    cp -af "\${src_root}/src/assets/images/." "\${INSTALL_DIR}/src/assets/images/"
+  fi
+  echo "[OK] Files updated cleanly via HTTPS tarball."
+}
+
+if ! update_via_git; then
+  update_via_tarball
+fi
+
+if [[ -f "\${TMP_BACKUP_DIR}/.env.bak" ]]; then
+  cp -p "\${TMP_BACKUP_DIR}/.env.bak" "\${ENV_FILE}"
+  chmod 600 "\${ENV_FILE}"
+fi
+
+[[ -x "\${VENV_DIR}/bin/python" ]] || python3 -m venv "\${VENV_DIR}"
+[[ -f "\${BOT_DIR}/requirements.txt" ]] && "\${VENV_DIR}/bin/pip" install -r "\${BOT_DIR}/requirements.txt" --quiet
+
+chmod +x "\${INSTALL_DIR}/install.sh"
+[[ -f "\${INSTALL_DIR}/update.sh" ]] && chmod +x "\${INSTALL_DIR}/update.sh"
+ln -sf "\${INSTALL_DIR}/install.sh" "\${BIN_LINK}"
+
+systemctl restart "\${SERVICE_NAME}" 2>/dev/null || true
+systemctl is-enabled --quiet "\${SERVICE_NAME}-miniapp" 2>/dev/null && systemctl restart "\${SERVICE_NAME}-miniapp" || true
+echo "[OK] StarArz updated and restarted!"
+`;
+}
+
 export function generateReadmeMarkdown(config: PosterConfig): string {
   return `# ★ StarArz — ربات تلگرام هوشمند قیمت لحظه‌ای ارز با پوستر اختصاصی
 
@@ -961,6 +1122,14 @@ export function generateReadmeMarkdown(config: PosterConfig): string {
 
 \`\`\`bash
 ${STARARZ_QUICK_INSTALL_CMD}
+\`\`\`
+
+### بروزرسانی سریع یک‌خطی (\`update.sh\` — بدون خطای Git/GnuTLS)
+
+اگر در سرور اوبونتو هنگام آپدیت با خطای \`gnutls_handshake() failed\` مواجه شدید، با یک دستور امن و بدون پاک شدن \`.env\` بروزرسانی کنید:
+
+\`\`\`bash
+${STARARZ_QUICK_UPDATE_CMD}
 \`\`\`
 
 پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید (و برای مشاهده مسیر دقیق کد مینی‌اپ و تنظیمات **aaPanel / cPanel / Nginx** دستور \`stararz panel\` یا گزینه **۱۱** را بزنید).

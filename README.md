@@ -16,6 +16,14 @@ bash <(curl -Ls https://raw.githubusercontent.com/arimakomi/StarArz/main/install
 
 پس از نصب، هر زمان دستور `stararz` را بزنید تا منوی مدیریتی کامل باز شود (نصب، تنظیم توکن و مینی‌اپ، شروع/توقف/ریستارت، لاگ زنده، بروزرسانی از گیت‌هاب و تست رندر پوستر).
 
+### بروزرسانی سریع یک‌خطی (`update.sh` — بدون خطای Git / GnuTLS)
+
+اگر هنگام آپدیت با `git` خطای `gnutls_handshake() failed` گرفتید یا می‌خواهید با یک دستور سریع آخرین نسخه را بگیرید (با حفظ کامل `.env` و `.venv`):
+
+```bash
+bash <(curl -4Ls --http1.1 https://raw.githubusercontent.com/arimakomi/StarArz/main/update.sh)
+```
+
 ---
 
 ## منابع دقیق قیمت لحظه‌ای
