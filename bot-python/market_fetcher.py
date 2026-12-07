@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Tuple
 
 import httpx
 
-from poster_generator import CurrencyPosterData
+from market_catalog import CurrencyPosterData
 
 logger = logging.getLogger("stararz.market")
 

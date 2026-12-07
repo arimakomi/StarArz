@@ -135,7 +135,9 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
           <span>اجرای منوی تعاملی پس از نصب: <strong dir="ltr" className="font-mono text-slate-800">stararz</strong></span>
           <span aria-hidden="true">·</span>
-          <span>دستورات سریع: <span dir="ltr" className="font-mono text-slate-700">stararz start / stop / restart / logs / update</span></span>
+          <span>مشخصات مینی‌اپ برای aaPanel / cPanel: <strong dir="ltr" className="font-mono text-sky-700">stararz panel</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>خاموش/روشن مینی‌اپ: <span dir="ltr" className="font-mono text-slate-700">stararz miniapp on / off</span></span>
         </div>
       </section>
 
@@ -194,7 +196,7 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
             { id: 'poster' as const, label: 'poster_generator.py (Pillow فارسی)' },
             { id: 'bot' as const, label: 'bot.py (ربات + مینی‌اپ + گروه)' },
             { id: 'requirements' as const, label: 'requirements.txt' },
-            { id: 'guide' as const, label: 'راهنمای BotFather' },
+            { id: 'guide' as const, label: 'راهنمای پنل مینی‌اپ (aaPanel / cPanel)' },
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -219,43 +221,110 @@ export const PythonCodeStudio: React.FC<PythonCodeStudioProps> = ({
 
         {/* Code Viewer or Setup Guide */}
         {activeTab === 'guide' ? (
-          <div className="p-6 grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs leading-6 text-slate-700">
-            <div className="space-y-4">
-              <h4 className="text-sm font-bold text-slate-900">۱. نصب خودکار با منوی stararz روی سرور لینوکس</h4>
-              <pre
-                dir="ltr"
-                className="p-4 rounded-xl bg-slate-950 text-slate-100 font-mono text-[12px] overflow-x-auto leading-6"
-              >
-{`${STARARZ_QUICK_INSTALL_CMD}
-
-# پس از نصب، هر زمان خواستید منوی مدیریت را باز کنید:
-stararz`}
-              </pre>
-              <p>
-                اسکریپت <span dir="ltr" className="font-mono text-slate-900">install.sh</span> تمام پیش‌نیازهای سیستم، محیط مجازی پایتون، کتابخانه Pillow، فونت فارسی وزیرمتن و سرویس <span dir="ltr" className="font-mono text-slate-900">systemd</span> را به‌صورت خودکار نصب و فایل <span dir="ltr" className="font-mono text-slate-900">.env</span> را با سطح دسترسی امن <span dir="ltr" className="font-mono text-slate-900">600</span> ذخیره می‌کند.
-              </p>
+          <div className="p-6 space-y-6 text-xs leading-6 text-slate-700">
+            {/* Exact Paths & Code Type Summary Table */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-900">
+                  مشخصات و مسیر فایل‌های مینی‌اپ روی سرور (قابل مشاهده در ترمینال با <span dir="ltr" className="font-mono text-sky-700">stararz panel</span>)
+                </h4>
+                <span dir="ltr" className="font-mono text-[11px] font-semibold text-emerald-700">
+                  Python 3 · WSGI + HTTP
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                  <span className="text-slate-500">نوع کد / فریم‌ورک:</span>
+                  <span dir="ltr" className="font-mono font-semibold text-slate-900">Python 3 WSGI (Standard)</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                  <span className="text-slate-500">مسیر پوشه کد مینی‌اپ:</span>
+                  <span dir="ltr" className="font-mono font-semibold text-slate-900">/opt/stararz/bot-python</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                  <span className="text-slate-500">فایل اصلی (HTTP + WSGI):</span>
+                  <span dir="ltr" className="font-mono font-semibold text-slate-900">miniapp_server.py</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                  <span className="text-slate-500">فایل شروع cPanel (Passenger):</span>
+                  <span dir="ltr" className="font-mono font-semibold text-slate-900">passenger_wsgi.py</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                  <span className="text-slate-500">نقطه ورود (Entry Point):</span>
+                  <span dir="ltr" className="font-mono font-semibold text-sky-700">application</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                  <span className="text-slate-500">پورت سرویس داخلی / پیش‌نیاز:</span>
+                  <span dir="ltr" className="font-mono font-semibold text-slate-900">127.0.0.1:8080 · pip install httpx</span>
+                </div>
+              </div>
             </div>
 
-            <div className="space-y-4">
-              <h4 className="text-sm font-bold text-slate-900">۲. تنظیمات ضروری در BotFather برای گروه و مینی‌اپ</h4>
-              <ol className="space-y-2.5 list-decimal list-inside">
-                <li>
-                  <span className="font-semibold text-slate-900">فعال‌سازی خواندن پیام‌های گروه:</span> در{' '}
-                  <span dir="ltr" className="font-mono inline-block">@BotFather</span> دستور{' '}
-                  <span dir="ltr" className="font-mono inline-block">/setprivacy</span> را بزنید و وضعیت را روی{' '}
-                  <span dir="ltr" className="font-mono inline-block">Disable</span> قرار دهید تا ربات کلمات «دلار» و «یورو» را در گروه‌ها تشخیص دهد.
-                </li>
-                <li>
-                  <span className="font-semibold text-slate-900">اتصال المان تعاملی (Mini App):</span> دستور{' '}
-                  <span dir="ltr" className="font-mono inline-block">/setmenubutton</span> را بزنید و آدرس مینی‌اپ (
-                  <span dir="ltr" className="font-mono break-all">{botStatus.miniAppUrl}</span>) را وارد کنید.
-                </li>
-                <li>
-                  <span className="font-semibold text-slate-900">اجرای مستقیم وبهوک روی همین سرور:</span> در تنظیمات محیطی (Secrets) متغیر{' '}
-                  <span dir="ltr" className="font-mono inline-block">TELEGRAM_BOT_TOKEN</span> را ثبت کنید (وضعیت فعلی:{' '}
-                  {botStatus.tokenConfigured ? 'توکن روی سرور فعال است' : 'در انتظار ثبت توکن در Secrets'}).
-                </li>
-              </ol>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* aaPanel Guide */}
+              <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+                <h4 className="text-sm font-bold text-slate-900">۱. تنظیم مینی‌اپ در aaPanel (دو روش آماده)</h4>
+                <div className="space-y-2">
+                  <p className="font-semibold text-sky-800">روش اول — Reverse Proxy (ساده‌ترین و پیشنهادی):</p>
+                  <ol className="space-y-1.5 list-decimal list-inside">
+                    <li>
+                      در سرور دستور <span dir="ltr" className="font-mono text-slate-900">systemctl enable --now stararz-miniapp</span> را بزنید تا مینی‌اپ روی پورت <span dir="ltr" className="font-mono">127.0.0.1:8080</span> فعال شود.
+                    </li>
+                    <li>
+                      در aaPanel به <span className="font-semibold">Website → Add Site</span> بروید، دامنه را بسازید و <span className="font-semibold">SSL (Let&apos;s Encrypt)</span> را روشن کنید.
+                    </li>
+                    <li>
+                      وارد <span className="font-semibold">Reverse Proxy → Add Reverse Proxy</span> شوید و وارد کنید:
+                      <span dir="ltr" className="block mt-1 font-mono bg-slate-950 text-emerald-300 rounded-lg px-3 py-2 text-[11px]">
+                        Target URL: http://127.0.0.1:8080 | Sent Domain: $host | Dir: /
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+                <div className="pt-2 border-t border-slate-100 space-y-1">
+                  <p className="font-semibold text-slate-900">روش دوم — Python Project Manager در aaPanel:</p>
+                  <p>
+                    نوع پروژه: <span dir="ltr" className="font-mono">Python WSGI (Gunicorn/uWSGI)</span> · مسیر:{' '}
+                    <span dir="ltr" className="font-mono">/opt/stararz/bot-python</span> · فایل اجرا:{' '}
+                    <span dir="ltr" className="font-mono">miniapp_server.py</span> · نقطه ورود:{' '}
+                    <span dir="ltr" className="font-mono">miniapp_server:application</span> · پورت <span dir="ltr" className="font-mono">8080</span>.
+                  </p>
+                </div>
+              </div>
+
+              {/* cPanel & BotFather Guide */}
+              <div className="space-y-4 rounded-xl border border-slate-200 p-4">
+                <div className="space-y-2">
+                  <h4 className="text-sm font-bold text-slate-900">۲. تنظیم مینی‌اپ در cPanel (Setup Python App)</h4>
+                  <ol className="space-y-1.5 list-decimal list-inside">
+                    <li>
+                      این ۵ فایل را در یک پوشه (مثلاً <span dir="ltr" className="font-mono">stararz-miniapp</span>) آپلود کنید:{' '}
+                      <span dir="ltr" className="font-mono text-[11px]">miniapp_server.py, passenger_wsgi.py, market_catalog.py, market_fetcher.py, assets/stararz_logo.png</span>
+                    </li>
+                    <li>
+                      در <span className="font-semibold">Setup Python App</span> مقدار <span dir="ltr" className="font-mono">Python 3.10+</span>، فایل شروع{' '}
+                      <span dir="ltr" className="font-mono text-emerald-700 font-semibold">passenger_wsgi.py</span> و Entry Point را{' '}
+                      <span dir="ltr" className="font-mono text-emerald-700 font-semibold">application</span> بگذارید و فقط{' '}
+                      <span dir="ltr" className="font-mono">pip install httpx</span> بزنید (مینی‌اپ نیازی به Pillow یا توکن بات ندارد).
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <h4 className="text-sm font-bold text-slate-900">۳. نکات ضروری گروه‌های تلگرام (BotFather)</h4>
+                  <ul className="space-y-1.5 list-disc list-inside">
+                    <li>
+                      در <span dir="ltr" className="font-mono">@BotFather</span> دستور <span dir="ltr" className="font-mono">/setprivacy</span> را روی{' '}
+                      <span dir="ltr" className="font-mono font-semibold">Disable</span> بگذارید (یا در گروه از دستور <span dir="ltr" className="font-mono">/arz دلار</span> استفاده کنید).
+                    </li>
+                    <li>
+                      آدرس HTTPS نهایی مینی‌اپ را در گزینه ۲ منوی <span dir="ltr" className="font-mono">stararz</span> ثبت کنید (مقدار پیش‌فرض محیط فعلی:{' '}
+                      <span dir="ltr" className="font-mono break-all">{botStatus.miniAppUrl}</span> | وضعیت توکن:{' '}
+                      {botStatus.tokenConfigured ? 'فعال' : 'تنظیم‌نشده'}).
+                    </li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </div>
         ) : (

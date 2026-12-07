@@ -1,7 +1,12 @@
 """
-miniapp_server.py — سرور سبک و مستقل مینی‌اپ تلگرام StarArz (بدون وابستگی اضافی)
-برای اجرا روی VPS لینوکس پشت Nginx/Caddy (HTTPS) تا مینی‌اپ بدون خطای لاگین یا CORS در تلگرام باز شود.
-اجرا: python miniapp_server.py (پورت پیش‌فرض: 8080 یا MINI_APP_PORT)
+miniapp_server.py — سرور مستقل و سازگار با پنل‌های aaPanel، cPanel (Passenger WSGI)، DirectAdmin و Nginx
+بدون هیچ وابستگی به TELEGRAM_BOT_TOKEN یا Pillow!
+قابلیت اجرا به ۲ روش:
+  1) WSGI (مناسب cPanel Setup Python App / aaPanel Python Manager با Gunicorn یا uWSGI):
+       Startup File: passenger_wsgi.py (یا miniapp_server.py)
+       Entry Point : application
+  2) سرور HTTP مستقل + Reverse Proxy (مناسب aaPanel Website Reverse Proxy / Nginx / Caddy):
+       python miniapp_server.py   -->   http://127.0.0.1:8080
 """
 
 from __future__ import annotations
@@ -9,16 +14,84 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable, Iterable, List, Tuple
 from urllib.parse import urlparse
 
-from bot import MARKET_DATA
-from market_fetcher import sync_live_market_data
+from market_catalog import create_initial_market_data
+
+try:
+    from market_fetcher import sync_live_market_data
+except Exception:
+    sync_live_market_data = None  # type: ignore[assignment]
 
 BASE_DIR = Path(__file__).resolve().parent
 PORT = int(os.environ.get("MINI_APP_PORT", "8080"))
 HOST = os.environ.get("MINI_APP_HOST", "127.0.0.1")
+
+MINIAPP_MARKET_DATA = create_initial_market_data()
+_refresh_lock = threading.Lock()
+_last_refresh_ts = 0.0
+_refreshing = False
+
+
+def _sync_rates_sync(force: bool = False) -> None:
+    global _last_refresh_ts, _refreshing
+    if sync_live_market_data is None:
+        return
+    now = time.monotonic()
+    if not force and _last_refresh_ts > 0 and (now - _last_refresh_ts) < 55.0:
+        return
+    with _refresh_lock:
+        now = time.monotonic()
+        if not force and _last_refresh_ts > 0 and (now - _last_refresh_ts) < 55.0:
+            return
+        if _refreshing:
+            return
+        _refreshing = True
+    try:
+        asyncio.run(sync_live_market_data(MINIAPP_MARKET_DATA, force=True))
+        _last_refresh_ts = time.monotonic()
+    except Exception:
+        pass
+    finally:
+        _refreshing = False
+
+
+def _ensure_background_sync() -> None:
+    now = time.monotonic()
+    if _last_refresh_ts == 0.0 or (now - _last_refresh_ts) >= 55.0:
+        if not _refreshing:
+            threading.Thread(target=_sync_rates_sync, args=(False,), daemon=True).start()
+
+
+def _build_rates_json_bytes(force: bool = False) -> bytes:
+    if force:
+        _sync_rates_sync(force=True)
+    else:
+        _ensure_background_sync()
+    payload = {
+        "rates": [
+            {
+                "code": d.code,
+                "name_fa": d.name_fa,
+                "name_en": d.name_en,
+                "price_toman": d.price_toman,
+                "buy_toman": d.buy_toman,
+                "sell_toman": d.sell_toman,
+                "change_percent": d.change_percent,
+                "high_24h": d.high_24h,
+                "low_24h": d.low_24h,
+                "unit_label_fa": d.unit_label_fa,
+            }
+            for d in MINIAPP_MARKET_DATA.values()
+        ]
+    }
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
 
 MINIAPP_HTML = """<!doctype html>
 <html lang="fa" dir="rtl">
@@ -66,7 +139,7 @@ MINIAPP_HTML = """<!doctype html>
   <div class="app">
     <header>
       <div class="brand">
-        <img src="/assets/stararz_logo.png" alt="StarArz" onerror="this.style.display='none'" />
+        <img src="./assets/stararz_logo.png" alt="StarArz" onerror="this.style.display='none'" />
         <div>
           <h1>نرخ‌سنج زنده StarArz</h1>
           <p>بیت‌پین + بازار آزاد (TGJU)</p>
@@ -86,7 +159,7 @@ MINIAPP_HTML = """<!doctype html>
             <div class="price" id="cPrice">...</div>
             <div class="unit" id="cUnit">تومان</div>
           </div>
-          <img src="/assets/stararz_logo.png" alt="StarArz" onerror="this.style.display='none'" />
+          <img src="./assets/stararz_logo.png" alt="StarArz" onerror="this.style.display='none'" />
         </div>
         <div class="card-meta">
           <span id="cBuySell"></span>
@@ -175,7 +248,7 @@ MINIAPP_HTML = """<!doctype html>
     }
 
     async function loadRates(force) {
-      const res = await fetch('/api/rates' + (force ? '?refresh=1' : ''));
+      const res = await fetch('./api/rates' + (force ? '?refresh=1' : ''));
       const data = await res.json();
       rates = data.rates || [];
       fillSelects();
@@ -205,67 +278,72 @@ MINIAPP_HTML = """<!doctype html>
 """
 
 
+def _dispatch_request(path: str, query: str) -> Tuple[str, List[Tuple[str, str]], bytes]:
+    """مسیریاب مشترک بین WSGI (cPanel/aaPanel) و ThreadingHTTPServer."""
+    clean_path = (path or "/").rstrip("/") or "/"
+
+    if clean_path.endswith("/api/rates"):
+        force = "refresh=1" in (query or "")
+        body = _build_rates_json_bytes(force=force)
+        headers = [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Cache-Control", "no-cache"),
+            ("Access-Control-Allow-Origin", "*"),
+            ("Content-Length", str(len(body))),
+        ]
+        return "200 OK", headers, body
+
+    if clean_path.endswith("/assets/stararz_logo.png"):
+        logo_file = BASE_DIR / "assets" / "stararz_logo.png"
+        if logo_file.exists():
+            data = logo_file.read_bytes()
+            headers = [
+                ("Content-Type", "image/png"),
+                ("Cache-Control", "public, max-age=86400"),
+                ("Content-Length", str(len(data))),
+            ]
+            return "200 OK", headers, data
+        return "404 Not Found", [("Content-Type", "text/plain; charset=utf-8")], b"Logo not found"
+
+    html_bytes = MINIAPP_HTML.encode("utf-8")
+    headers = [
+        ("Content-Type", "text/html; charset=utf-8"),
+        ("Cache-Control", "no-cache"),
+        ("Content-Length", str(len(html_bytes))),
+    ]
+    return "200 OK", headers, html_bytes
+
+
+def application(environ: dict, start_response: Callable) -> Iterable[bytes]:
+    """
+    نقطه ورود استاندارد Python WSGI برای پنل‌های cPanel (Passenger) و aaPanel (Gunicorn/uWSGI).
+    """
+    path = str(environ.get("PATH_INFO", "/"))
+    query = str(environ.get("QUERY_STRING", ""))
+    status, headers, body = _dispatch_request(path, query)
+    start_response(status, headers)
+    return [body]
+
+
 class MiniAppHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path == "/api/rates":
-            force = "refresh=1" in (parsed.query or "")
-            asyncio.run(sync_live_market_data(MARKET_DATA, force=force))
-            payload = {
-                "rates": [
-                    {
-                        "code": d.code,
-                        "name_fa": d.name_fa,
-                        "name_en": d.name_en,
-                        "price_toman": d.price_toman,
-                        "buy_toman": d.buy_toman,
-                        "sell_toman": d.sell_toman,
-                        "change_percent": d.change_percent,
-                        "high_24h": d.high_24h,
-                        "low_24h": d.low_24h,
-                        "unit_label_fa": d.unit_label_fa,
-                    }
-                    for d in MARKET_DATA.values()
-                ]
-            }
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
-        if parsed.path == "/assets/stararz_logo.png":
-            logo_file = BASE_DIR / "assets" / "stararz_logo.png"
-            if logo_file.exists():
-                data = logo_file.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Cache-Control", "public, max-age=86400")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
-            self.send_error(404)
-            return
-
-        html_bytes = MINIAPP_HTML.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(html_bytes)))
+        status, headers, body = _dispatch_request(parsed.path, parsed.query or "")
+        code = int(status.split(" ", 1)[0])
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(html_bytes)
+        self.wfile.write(body)
 
 
 def main() -> None:
-    asyncio.run(sync_live_market_data(MARKET_DATA, force=True))
+    _ensure_background_sync()
     server = ThreadingHTTPServer((HOST, PORT), MiniAppHandler)
-    print(f"StarArz Mini App server listening on http://{HOST}:{PORT} (proxy behind HTTPS Nginx/Caddy)")
+    print(f"StarArz Mini App server listening on http://{HOST}:{PORT} (WSGI + Reverse Proxy ready)")
     server.serve_forever()
 
 

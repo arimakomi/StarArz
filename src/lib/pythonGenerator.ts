@@ -351,11 +351,12 @@ from telegram import (
     MenuButtonDefault,
     MenuButtonWebApp,
     ReplyKeyboardMarkup,
+    ReplyParameters,
     Update,
     WebAppInfo,
 )
 from telegram.constants import ChatAction
-from telegram.error import TelegramError, TimedOut
+from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -364,6 +365,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from telegram.request import HTTPXRequest
 
 from market_fetcher import sync_live_market_data
 from poster_generator import (
@@ -390,6 +392,7 @@ GROUP_COOLDOWN_SECONDS = ${groupSettings.cooldownSeconds}
 GROUP_REPLY_TO_MESSAGE = ${groupSettings.replyToMessage ? 'True' : 'False'}
 MARKET_REFRESH_INTERVAL = int(os.environ.get("MARKET_REFRESH_INTERVAL", "60"))
 BOT_HANDLE = "@StarArzBot"  # به‌صورت خودکار هنگام اجرا از توکن (get_me) جایگزین می‌شود
+BOT_USERNAME = "StarArzBot"
 
 MARKET_DATA: Dict[str, CurrencyPosterData] = {
 ${marketLines}
@@ -400,7 +403,7 @@ ${keywordLines}
 }
 
 _group_last_sent: Dict[tuple[int, str], float] = {}
-# کش file_id تلگرام (ارسال تکراری در همان دقیقه با حجم ۰ کیلوبایت در ~۴۰ms)
+# کش file_id تلگرام در پنجره ۳ دقیقه‌ای (ارسال تکراری در گروه‌ها با حجم ۰ کیلوبایت در ~۴۰ms)
 _telegram_file_id_cache: Dict[Tuple[str, int, str, int], str] = {}
 _bg_sync_task: Optional[asyncio.Task] = None
 
@@ -452,14 +455,18 @@ def detect_currency_code(text: str) -> Optional[str]:
 
 
 def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -> InlineKeyboardMarkup:
+    """دکمه web_app فقط در پی‌وی مجاز است؛ در گروه برای جلوگیری از Button_type_invalid لینک امن t.me استفاده می‌شود."""
     copy_payload = f"{data.name_fa}: {format_toman(data.price_toman)} {data.unit_label_fa}"
     rows = [[
         InlineKeyboardButton("بروزرسانی لحظه‌ای", callback_data=f"refresh:{data.code}"),
         InlineKeyboardButton("کپی قیمت", copy_text=CopyTextButton(text=copy_payload)),
     ]]
     if is_mini_app_active():
-        sep = "&" if "?" in RAW_MINI_APP_URL else "?"
-        rows.append([InlineKeyboardButton(f"مینی‌اپ مبدل {data.name_fa}", web_app=WebAppInfo(url=f"{RAW_MINI_APP_URL}{sep}currency={data.code}"))])
+        if is_group:
+            rows.append([InlineKeyboardButton(f"مینی‌اپ مبدل {data.name_fa}", url=f"https://t.me/{BOT_USERNAME}?start=miniapp_{data.code}")])
+        else:
+            sep = "&" if "?" in RAW_MINI_APP_URL else "?"
+            rows.append([InlineKeyboardButton(f"مینی‌اپ مبدل {data.name_fa}", web_app=WebAppInfo(url=f"{RAW_MINI_APP_URL}{sep}currency={data.code}"))])
     if not is_group:
         rows.append([InlineKeyboardButton("ارسال نرخ در گروه", switch_inline_query=data.name_fa)])
     return InlineKeyboardMarkup(rows)
@@ -511,10 +518,17 @@ async def send_currency_poster(
         f"{BOT_HANDLE}"
     )
     markup = currency_inline_keyboard(data, is_group=is_group)
-    reply_id = update.effective_message.message_id if (is_group and GROUP_REPLY_TO_MESSAGE) else None
+    reply_kwargs = {}
+    if is_group and getattr(update.effective_message, "is_topic_message", False) and update.effective_message.message_thread_id:
+        reply_kwargs["message_thread_id"] = update.effective_message.message_thread_id
+    if is_group and GROUP_REPLY_TO_MESSAGE:
+        reply_kwargs["reply_parameters"] = ReplyParameters(
+            message_id=update.effective_message.message_id,
+            allow_sending_without_reply=True,
+        )
 
-    minute_bucket = int(time.time() // 60)
-    cache_key = (code, data.price_toman, BOT_HANDLE, minute_bucket)
+    bucket_3min = int(time.time() // 180)
+    cache_key = (code, data.price_toman, BOT_HANDLE, bucket_3min)
     cached_file_id = _telegram_file_id_cache.get(cache_key)
 
     if cached_file_id:
@@ -525,13 +539,14 @@ async def send_currency_poster(
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
-                reply_to_message_id=reply_id,
+                **reply_kwargs,
             )
             return
         except TelegramError:
             _telegram_file_id_cache.pop(cache_key, None)
 
-    asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.UPLOAD_PHOTO))
+    if not is_group:
+        asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.UPLOAD_PHOTO))
 
     jpeg_bytes = await asyncio.to_thread(
         render_currency_poster,
@@ -555,10 +570,10 @@ async def send_currency_poster(
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
-                reply_to_message_id=reply_id,
-                read_timeout=35.0,
-                write_timeout=35.0,
-                connect_timeout=20.0,
+                read_timeout=25.0,
+                write_timeout=25.0,
+                connect_timeout=12.0,
+                **reply_kwargs,
             )
             if sent and sent.photo:
                 if len(_telegram_file_id_cache) > 256:
@@ -566,8 +581,8 @@ async def send_currency_poster(
                 _telegram_file_id_cache[cache_key] = sent.photo[-1].file_id
             return
         except TimedOut:
-            await asyncio.sleep(0.8)
-        except TelegramError:
+            await asyncio.sleep(0.5)
+        except (BadRequest, Forbidden, TelegramError):
             break
 
     await context.bot.send_message(
@@ -575,14 +590,15 @@ async def send_currency_poster(
         text=caption,
         parse_mode="HTML",
         reply_markup=markup,
-        reply_to_message_id=reply_id,
+        **reply_kwargs,
     )
 
 
 async def post_init(app: Application) -> None:
-    global BOT_HANDLE, _bg_sync_task
+    global BOT_HANDLE, BOT_USERNAME, _bg_sync_task
     me = await app.bot.get_me()
     if me.username:
+        BOT_USERNAME = me.username
         BOT_HANDLE = f"@{me.username}"
     await asyncio.to_thread(
         prewarm_poster_templates,
@@ -604,7 +620,9 @@ async def post_shutdown(app: Application) -> None:
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_chat or not update.message:
         return
-    await _apply_chat_menu_button(context.bot, chat_id=update.effective_chat.id)
+    is_group = update.effective_chat.type in ("group", "supergroup")
+    if not is_group:
+        await _apply_chat_menu_button(context.bot, chat_id=update.effective_chat.id)
     rows = [
         [KeyboardButton("دلار آمریکا"), KeyboardButton("یورو اروپا")],
         [KeyboardButton("درهم امارات"), KeyboardButton("لیر ترکیه")],
@@ -613,9 +631,17 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if is_mini_app_active():
         rows.append([KeyboardButton(text="اجرای مینی‌اپ نرخ‌سنج", web_app=WebAppInfo(url=RAW_MINI_APP_URL))])
     await update.message.reply_text(
-        f"به ربات {BOT_HANDLE} خوش آمدید. نام هر ارز را ارسال کنید یا از منو انتخاب نمایید:",
-        reply_markup=ReplyKeyboardMarkup(rows, resize_keyboard=True),
+        f"به ربات {BOT_HANDLE} خوش آمدید. نام هر ارز را ارسال کنید یا در گروه از /arz دلار استفاده نمایید:",
+        reply_markup=None if is_group else ReplyKeyboardMarkup(rows, resize_keyboard=True),
     )
+
+
+async def arz_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_chat:
+        return
+    is_group = update.effective_chat.type in ("group", "supergroup")
+    code = detect_currency_code(" ".join(context.args)) if context.args else "USD"
+    await send_currency_poster(update, context, code or "USD", is_group=is_group)
 
 
 async def miniapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -655,7 +681,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     query = update.callback_query
     if not query:
         return
-    await query.answer()
+    asyncio.create_task(query.answer())
     if query.data and (query.data.startswith("rate:") or query.data.startswith("refresh:")):
         prefix, code = query.data.split(":", 1)
         is_group = bool(update.effective_chat and update.effective_chat.type in ("group", "supergroup"))
@@ -679,18 +705,18 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 def main() -> None:
+    req = HTTPXRequest(connection_pool_size=32, connect_timeout=12.0, read_timeout=25.0, write_timeout=25.0, media_write_timeout=35.0)
     app = (
         Application.builder()
         .token(BOT_TOKEN)
-        .connect_timeout(20.0)
-        .read_timeout(35.0)
-        .write_timeout(35.0)
-        .media_write_timeout(60.0)
+        .request(req)
+        .concurrent_updates(32)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
     )
     app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler(["arz", "price", "rate"], arz_command))
     app.add_handler(CommandHandler("miniapp", miniapp_command))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_messages))
@@ -826,6 +852,22 @@ set_miniapp_state() {
   systemctl restart "\${SERVICE_NAME}" 2>/dev/null || true
 }
 
+show_miniapp_panel_guide() {
+  echo "===================================================================="
+  echo "  ★ StarArz Mini App — Panel Guide (aaPanel / cPanel / Nginx)"
+  echo "===================================================================="
+  echo "  Code Type        : Python 3 (WSGI + Built-in HTTP Server)"
+  echo "  Project Folder   : \${BOT_DIR}"
+  echo "  Main File        : \${BOT_DIR}/miniapp_server.py"
+  echo "  cPanel WSGI File : \${BOT_DIR}/passenger_wsgi.py"
+  echo "  Entry Point      : application (or miniapp_server:application)"
+  echo "  Local HTTP Port  : http://127.0.0.1:8080 (stararz-miniapp.service)"
+  echo "  aaPanel Proxy    : Website -> SSL -> Reverse Proxy -> http://127.0.0.1:8080"
+  echo "  aaPanel Python   : WSGI | Path=\${BOT_DIR} | File=miniapp_server.py | Port=8080"
+  echo "  cPanel Python    : Startup=passenger_wsgi.py | Entry=application | pip install httpx"
+  echo "===================================================================="
+}
+
 install_systemd_service() {
   cat > "\${SERVICE_FILE}" <<EOF
 [Unit]
@@ -858,7 +900,7 @@ full_install() {
   configure_env
   install_systemd_service
   systemctl restart "\${SERVICE_NAME}" || true
-  echo "StarArz installed! Type 'stararz' anytime to open the management menu."
+  echo "StarArz installed! Type 'stararz' for menu or 'stararz panel' for aaPanel/cPanel setup."
 }
 
 show_menu() {
@@ -877,8 +919,9 @@ show_menu() {
     echo "   8) Test Pillow Persian Poster Render (Speed Benchmark)"
     echo "   9) Uninstall StarArz Completely"
     echo "  10) Toggle Telegram Mini App (ON / OFF)"
+    echo "  11) Mini App Code Paths & Panel Guide (aaPanel / cPanel / Nginx)"
     echo "   0) Exit"
-    read -rp "Select an option [0-10]: " choice
+    read -rp "Select an option [0-11]: " choice
     case "\${choice}" in
       1) full_install ;;
       2) require_root; configure_env; systemctl restart "\${SERVICE_NAME}" || true ;;
@@ -890,6 +933,7 @@ show_menu() {
       8) (cd "\${BOT_DIR}" && "\${VENV_DIR}/bin/python" poster_generator.py) ;;
       9) require_root; systemctl stop "\${SERVICE_NAME}" 2>/dev/null || true; rm -rf "\${INSTALL_DIR}" "\${SERVICE_FILE}" "\${BIN_LINK}" ;;
       10) set_miniapp_state toggle ;;
+      11) show_miniapp_panel_guide ;;
       0) exit 0 ;;
     esac
   done
@@ -901,7 +945,8 @@ case "\${1:-menu}" in
   stop)    require_root; systemctl stop "\${SERVICE_NAME}" ;;
   restart) require_root; systemctl restart "\${SERVICE_NAME}" ;;
   logs)    journalctl -u "\${SERVICE_NAME}" -f -n 50 --no-pager ;;
-  miniapp) set_miniapp_state "\${2:-toggle}" ;;
+  panel)   show_miniapp_panel_guide ;;
+  miniapp) [[ "\${2:-}" == "info" ]] && show_miniapp_panel_guide || set_miniapp_state "\${2:-toggle}" ;;
   menu|*)  show_menu ;;
 esac
 `;
@@ -918,17 +963,16 @@ export function generateReadmeMarkdown(config: PosterConfig): string {
 ${STARARZ_QUICK_INSTALL_CMD}
 \`\`\`
 
-پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید تا منوی مدیریتی کامل (شروع، توقف، بروزرسانی از گیت‌هاب، تنظیم توکن، خاموش/روشن کردن مینی‌اپ، مشاهده لاگ زنده و بنچمارک سرعت تولید پوستر) باز شود.
+پس از اتمام نصب خودکار، هر زمان در ترمینال لینوکس دستور \`stararz\` را اجرا کنید (و برای مشاهده مسیر دقیق کد مینی‌اپ و تنظیمات **aaPanel / cPanel / Nginx** دستور \`stararz panel\` یا گزینه **۱۱** را بزنید).
 
 ## امکانات اصلی
 - قیمت لحظه‌ای واقعی رمزارزها و تتر مستقیم از **API رسمی بیت‌پین** (\`docs.bitpin.ir\`) و ارزهای بازار آزاد، طلا و سکه از **TGJU** (۳۸ ارز و دارایی)
-- **تولید فوق‌سریع پوستر فارسی راست‌چین**: پیش‌پردازش و کش قالب پایه، لوگو و فونت \`${config.fontFamilyName}\` در رم (\`${config.width}×${config.height}\`) + همگام‌سازی پس‌زمینه نرخ‌ها + کش \`file_id\` تلگرام برای ارسال آنی
-- **لوگوی شفاف StarArz** (\`assets/stararz_logo.png\`) و **دریافت خودکار آیدی ربات (\`@username\`) از توکن تلگرام**
-- **خاموش و روشن کردن آنی مینی‌اپ تلگرام**: از طریق گزینه ۱۰ منوی \`stararz\`، دستور \`stararz miniapp on|off\` یا دستور \`/miniapp on|off\` داخل خود تلگرام
-- فعال در گروه‌های تلگرام با تشخیص هوشمند نام ارز، دکمه کپی تک‌کلیکی (\`CopyTextButton\`) و ضداسپم
+- **تولید و ارسال فوق‌سریع در گروه‌ها و پی‌وی**: پردازش موازی (\`concurrent_updates=32\`)، پیش‌تولید پس‌زمینه ارزهای پرکاربرد، کش قالب پایه و فونت \`${config.fontFamilyName}\`، و کش ۳ دقیقه‌ای \`file_id\` تلگرام
+- **پشتیبانی کامل از گروه‌ها و سوپرگروه‌های تاپیک‌دار**: بدون خطای \`Button_type_invalid\`، پشتیبانی از \`/arz دلار\` و دکمه کپی تک‌کلیکی (\`CopyTextButton\`)
+- **خاموش و روشن کردن آنی مینی‌اپ + سازگار با aaPanel و cPanel (WSGI)**: فایل مستقل \`miniapp_server.py\` + \`passenger_wsgi.py\` با نقطه ورود \`application\` (بدون نیاز به Pillow یا توکن تلگرام)
 
 ## تنظیمات BotFather
-1. دستور \`/setprivacy\` را بزنید و حالت را روی \`Disable\` بگذارید تا ربات در گروه‌ها پیام‌ها را بخواند.
-2. (اختیاری) برای مینی‌اپ، \`miniapp_server.py\` را پشت HTTPS (پورت \`8080\`) قرار دهید و آدرس \`https://...\` را در منوی \`stararz\` ثبت کنید.
+1. دستور \`/setprivacy\` را بزنید و حالت را روی \`Disable\` بگذارید تا ربات در گروه‌ها پیام‌ها را بخواند (یا از \`/arz دلار\` استفاده کنید).
+2. برای اتصال مینی‌اپ روی **aaPanel** یا **cPanel** دستور \`stararz panel\` را اجرا کنید تا مسیر فایل‌ها، نوع کد (\`Python WSGI\`) و تنظیمات دقیق نمایش داده شود.
 `;
 }

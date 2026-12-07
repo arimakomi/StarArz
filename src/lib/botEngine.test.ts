@@ -109,7 +109,10 @@ test('pythonGenerator embeds fast pre-baked poster cache, file_id cache, backgro
   assert.ok(botPy.includes('MenuButtonDefault'));
   assert.ok(botPy.includes('_telegram_file_id_cache'));
   assert.ok(botPy.includes('_background_market_loop'));
-  assert.ok(botPy.includes('media_write_timeout(60.0)'));
+  assert.ok(botPy.includes('concurrent_updates(32)'));
+  assert.ok(botPy.includes('ReplyParameters'));
+  assert.ok(botPy.includes('message_thread_id'));
+  assert.ok(botPy.includes('https://t.me/{BOT_USERNAME}?start=miniapp_'));
   assert.ok(botPy.includes('CopyTextButton'));
   assert.ok(botPy.includes('GROUP_COOLDOWN_SECONDS = 10'));
 });
@@ -123,7 +126,7 @@ test('expanded 33-currency catalog detects regional currencies, coins, and crypt
   assert.equal(detectCurrencyFromMessage('درام ارمنستان', INITIAL_CURRENCIES)?.currency.code, 'AMD');
 });
 
-test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu, Mini App toggle, and secure .env', () => {
+test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu, Mini App toggle, and aaPanel/cPanel guide', () => {
   assert.equal(STARARZ_REPO_URL, 'https://github.com/arimakomi/StarArz');
   assert.ok(STARARZ_QUICK_INSTALL_CMD.includes('arimakomi/StarArz/main/install.sh'));
 
@@ -138,14 +141,17 @@ test('Linux installer and README reference StarArz GitHub repo, stararz CLI menu
   assert.ok(installer.includes('MINI_APP_ENABLED'));
   assert.ok(installer.includes('set_miniapp_state'));
   assert.ok(installer.includes('Toggle Telegram Mini App'));
-  assert.ok(installer.includes('miniapp) set_miniapp_state'));
+  assert.ok(installer.includes('show_miniapp_panel_guide'));
+  assert.ok(installer.includes('passenger_wsgi.py'));
+  assert.ok(installer.includes('aaPanel'));
+  assert.ok(installer.includes('cPanel'));
 
   const readme = generateReadmeMarkdown(DEFAULT_POSTER_CONFIG);
   assert.ok(readme.includes('StarArz'));
   assert.ok(readme.includes(STARARZ_QUICK_INSTALL_CMD));
   assert.ok(readme.includes('/setprivacy'));
-  assert.ok(readme.includes('stararz_logo.png'));
-  assert.ok(readme.includes('/miniapp on|off'));
+  assert.ok(readme.includes('stararz panel'));
+  assert.ok(readme.includes('passenger_wsgi.py'));
 });
 
 test('Bitpin market parser maps USDT, BTC, GRAM_IRT (TON), and PAXG directly in Toman', async () => {

@@ -33,40 +33,40 @@ bash <(curl -Ls https://raw.githubusercontent.com/arimakomi/StarArz/main/install
 
 ---
 
-## موتور فوق‌سریع تولید و ارسال پوستر
+## موتور فوق‌سریع تولید و ارسال در گروه‌ها و پی‌وی
 
-- **کش قالب پایه و فونت در حافظه**: پس‌زمینه، کادر و لوگوی شفاف StarArz فقط یک بار هنگام اجرا آماده و در رم کش می‌شوند تا زمان تولید هر پوستر از چند ثانیه به حدود ۳۰ تا ۶۰ میلی‌ثانیه کاهش یابد.
-- **همگام‌سازی پس‌زمینه نرخ‌ها**: دریافت نرخ‌های بیت‌پین و TGJU در پس‌زمینه (هر ۶۰ ثانیه) انجام می‌شود تا کاربر هنگام درخواست قیمت هیچ تأخیری برای HTTP نبیند.
-- **کش `file_id` تلگرام**: درخواست‌های تکراری در همان دقیقه با حجم ۰ کیلوبایت و به‌صورت آنی ارسال می‌شوند.
+- **پردازش موازی واقعی (`concurrent_updates=32`)**: پیام‌های هم‌زمان گروه‌ها و پی‌وی‌ها به‌صورت موازی پاسخ داده می‌شوند و دیگر صف یا گیر کردن وجود ندارد.
+- **پیش‌تولید پس‌زمینه + کش `file_id` سه دقیقه‌ای**: پوستر ارزهای پرکاربرد در ابعاد بهینه `960×540` (~۳۸ کیلوبایت) در پس‌زمینه آماده و `file_id` تلگرام ذخیره می‌شود تا ارسال در گروه‌ها در کمتر از ۵۰ میلی‌ثانیه انجام شود.
+- **رفع کامل خطای گروه‌ها و تاپیک‌ها**: دکمه `web_app` در گروه‌ها به لینک امن `t.me/<bot>?start=miniapp_<code>` تبدیل می‌شود (رفع خطای `Button_type_invalid`) و از `ReplyParameters` و تاپیک‌ها (`message_thread_id`) و دستور `/arz دلار` پشتیبانی کامل دارد.
 
 ---
 
-## خاموش و فعال کردن مینی‌اپ تلگرام (ON / OFF)
+## نصب و اتصال مینی‌اپ روی aaPanel، cPanel، DirectAdmin و Nginx
 
-مینی‌اپ تلگرام به‌سادگی در هر لحظه قابل خاموش و روشن کردن است:
+برای نمایش مسیر دقیق فایل‌ها، نوع کد و مشخصات هر پنل مستقیماً در ترمینال سرور دستور زیر را بزنید (یا گزینه **۱۱** منوی `stararz`):
 
-1. **از طریق منوی لینوکس**: دستور `stararz` را بزنید و گزینه **10 (Toggle Telegram Mini App ON / OFF)** را انتخاب کنید، یا مستقیم در ترمینال اجرا کنید:
-   ```bash
-   stararz miniapp on
-   stararz miniapp off
-   ```
-2. **از داخل خود تلگرام**: دستور `/miniapp on` یا `/miniapp off` (و `/miniapp status`) را برای ربات بفرستید؛ دکمه‌های وب‌اپ و منوی پایین چت (`MenuButtonWebApp` / `MenuButtonDefault`) بلافاصله تغییر می‌کنند و در فایل `.env` ذخیره می‌شوند.
-
-برای اجرای مینی‌اپ روی دامنه سرور خودتان (تلگرام حتماً HTTPS عمومی می‌خواهد)، سرور سبک `bot-python/miniapp_server.py` روی `127.0.0.1:8080` آماده است؛ کافی است در Nginx بلوک زیر را اضافه کنید:
-
-```nginx
-location /miniapp/ {
-    proxy_pass http://127.0.0.1:8080/;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-}
+```bash
+stararz panel
 ```
 
-سپس آدرس `https://your-domain.ir/miniapp/` را در گزینه ۲ منوی `stararz` ثبت کرده و `stararz miniapp on` را اجرا کنید.
+| مشخصه | مقدار |
+|---|---|
+| **نوع کد** | `Python 3 (WSGI + Built-in HTTP Server)` |
+| **مسیر پوشه کد روی سرور** | `/opt/stararz/bot-python` |
+| **فایل اصلی مینی‌اپ** | `/opt/stararz/bot-python/miniapp_server.py` |
+| **فایل شروع cPanel (Passenger)** | `/opt/stararz/bot-python/passenger_wsgi.py` |
+| **نقطه ورود (Entry Point)** | `application` (یا `miniapp_server:application`) |
+| **آدرس سرویس داخلی** | `http://127.0.0.1:8080` (`stararz-miniapp.service`) |
+| **تنها کتابخانه موردنیاز مینی‌اپ** | `httpx` (بدون نیاز به Pillow یا توکن تلگرام!) |
+
+- **aaPanel (روش پیشنهادی — Reverse Proxy)**: در بخش `Website` دامنه را اضافه و SSL (Let's Encrypt) را فعال کنید، سپس در `Reverse Proxy` مقدار Target URL را روی `http://127.0.0.1:8080` و Sent Domain را `$host` بگذارید.
+- **aaPanel (روش Python Project Manager)**: نوع `Python WSGI`، مسیر `/opt/stararz/bot-python`، فایل اجرا `miniapp_server.py`، نقطه ورود `miniapp_server:application` و پورت `8080`.
+- **cPanel (Setup Python App)**: فایل‌های `miniapp_server.py`, `passenger_wsgi.py`, `market_catalog.py`, `market_fetcher.py` و `assets/stararz_logo.png` را آپلود کنید؛ Startup File را `passenger_wsgi.py` و Entry Point را `application` قرار دهید و `pip install httpx` را اجرا کنید.
+- **خاموش / فعال کردن آنی مینی‌اپ**: با `stararz miniapp on|off`، گزینه ۱۰ منوی `stararz` یا دستور `/miniapp on|off` در تلگرام.
 
 ---
 
 ## تنظیمات پیشنهادی در @BotFather
 
-1. دستور `/setprivacy` را بزنید و حالت را روی **Disable** قرار دهید تا ربات در گروه‌ها پیام‌هایی مانند «دلار»، «یورو»، «طلا» یا «تتر» را تشخیص داده و پوستر لحظه‌ای ارسال کند.
+1. دستور `/setprivacy` را بزنید و حالت را روی **Disable** قرار دهید تا ربات در گروه‌ها پیام‌هایی مانند «دلار»، «یورو»، «طلا» یا «تتر» را تشخیص دهد (همچنین دستور `/arz دلار` در همه گروه‌ها کار می‌کند).
 2. آیدی ربات (`@username`) به‌صورت خودکار هنگام اجرا از توکن تلگرام خوانده می‌شود و نیازی به تنظیم دستی ندارد.

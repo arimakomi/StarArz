@@ -374,11 +374,76 @@ EOF
   if [[ "${next_enabled}" == "true" ]]; then
     systemctl enable --now "${SERVICE_NAME}-miniapp" >/dev/null 2>&1 || true
     log_ok "Telegram Mini App is now ENABLED (${cur_url})."
+    echo -e "${DIM}Tip: Run '${CYAN}stararz panel${NC}${DIM}' (or Option 11) to view aaPanel / cPanel / Nginx setup paths & fields.${NC}"
   else
     systemctl disable --now "${SERVICE_NAME}-miniapp" >/dev/null 2>&1 || true
     log_ok "Telegram Mini App is now DISABLED."
   fi
   systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
+}
+
+show_miniapp_panel_guide() {
+  local miniapp_status="STOPPED"
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}-miniapp" 2>/dev/null; then
+    miniapp_status="RUNNING (http://127.0.0.1:8080)"
+  fi
+  local cur_url=""
+  if [[ -f "${ENV_FILE}" ]]; then
+    cur_url="$(grep -E '^MINI_APP_URL=' "${ENV_FILE}" | cut -d'=' -f2- | tr -d '"' || true)"
+  fi
+
+  echo ""
+  echo -e "${BOLD}${BLUE}====================================================================${NC}"
+  echo -e "${BOLD}${CYAN}  ★ StarArz Mini App — Panel Setup Guide (aaPanel / cPanel / Nginx)${NC}"
+  echo -e "${BOLD}${BLUE}====================================================================${NC}"
+  echo -e "${BOLD}[1] Exact Code Paths & Type on This Server:${NC}"
+  echo -e "  • Code Type / Runtime   : ${GREEN}Python 3 (WSGI + Built-in HTTP Server)${NC}"
+  echo -e "  • App Root Directory    : ${CYAN}${BOT_DIR}${NC}"
+  echo -e "  • Main Mini App File    : ${CYAN}${BOT_DIR}/miniapp_server.py${NC}"
+  echo -e "  • cPanel WSGI Startup   : ${CYAN}${BOT_DIR}/passenger_wsgi.py${NC}"
+  echo -e "  • WSGI Entry Callable   : ${YELLOW}application${NC}  ${DIM}(or miniapp_server:application)${NC}"
+  echo -e "  • Required Files (Copy) : ${DIM}miniapp_server.py, passenger_wsgi.py, market_catalog.py, market_fetcher.py, assets/stararz_logo.png${NC}"
+  echo -e "  • Python Virtualenv     : ${CYAN}${VENV_DIR}/bin/python${NC}"
+  echo -e "  • Local HTTP Endpoint   : ${CYAN}http://127.0.0.1:8080${NC}  ${DIM}(Service: ${miniapp_status})${NC}"
+  echo -e "  • Pip Requirement Only  : ${YELLOW}httpx${NC}  ${DIM}(No Pillow or Telegram token needed for Mini App!)${NC}"
+  echo -e "  • Configured Public URL : ${CYAN}${cur_url:-Not set yet (set in Option 2 after SSL)}${NC}"
+  echo ""
+  echo -e "${BOLD}[2] aaPanel — Method A: Reverse Proxy (Easiest & Recommended):${NC}"
+  echo -e "  1. First start local service: ${CYAN}systemctl enable --now stararz-miniapp${NC}"
+  echo -e "  2. In aaPanel -> ${BOLD}Website${NC} -> Add Site (your domain, e.g. ${CYAN}mini.yourdomain.com${NC}) -> Enable ${BOLD}SSL (Let's Encrypt)${NC}"
+  echo -e "  3. Open Site Settings -> ${BOLD}Reverse Proxy${NC} -> Add Reverse Proxy:"
+  echo -e "       • Proxy Name  : ${YELLOW}stararz-miniapp${NC}"
+  echo -e "       • Target URL  : ${GREEN}http://127.0.0.1:8080${NC}"
+  echo -e "       • Sent Domain : ${GREEN}\$host${NC}"
+  echo -e "       • Proxy Dir   : ${GREEN}/${NC}  ${DIM}(or /miniapp/ if sharing an existing website)${NC}"
+  echo -e "  4. Put ${CYAN}https://mini.yourdomain.com/${NC} in ${CYAN}stararz${NC} -> Option 2 & run ${CYAN}stararz miniapp on${NC}"
+  echo ""
+  echo -e "${BOLD}[3] aaPanel — Method B: Python Project Manager (WSGI):${NC}"
+  echo -e "  • Project Type / Mode   : ${GREEN}Python WSGI (Gunicorn / uWSGI)${NC}"
+  echo -e "  • Path / Project Dir    : ${CYAN}${BOT_DIR}${NC}"
+  echo -e "  • Startup File          : ${CYAN}miniapp_server.py${NC}  ${DIM}(or passenger_wsgi.py)${NC}"
+  echo -e "  • WSGI Module:Callable  : ${YELLOW}miniapp_server:application${NC}"
+  echo -e "  • Python Version        : ${YELLOW}Python 3.10+${NC}  ${DIM}(or venv: ${VENV_DIR})${NC}"
+  echo -e "  • Port                  : ${YELLOW}8080${NC}  |  Map Domain + Enable SSL (HTTPS required by Telegram)"
+  echo ""
+  echo -e "${BOLD}[4] cPanel — Setup Python App (Passenger WSGI):${NC}"
+  echo -e "  1. Upload these 5 items to a folder (e.g. ${CYAN}stararz-miniapp${NC}):"
+  echo -e "       ${DIM}miniapp_server.py, passenger_wsgi.py, market_catalog.py, market_fetcher.py, assets/stararz_logo.png${NC}"
+  echo -e "  2. Open ${BOLD}cPanel -> Setup Python App -> Create Application${NC}:"
+  echo -e "       • Python Version           : ${YELLOW}3.10 or newer${NC}"
+  echo -e "       • Application Root         : ${CYAN}stararz-miniapp${NC}"
+  echo -e "       • Application URL          : ${CYAN}https://yourdomain.com/miniapp${NC}  ${DIM}(must have SSL/HTTPS)${NC}"
+  echo -e "       • Application Startup File : ${GREEN}passenger_wsgi.py${NC}"
+  echo -e "       • Application Entry Point  : ${GREEN}application${NC}"
+  echo -e "  3. In cPanel Python App shell run: ${CYAN}pip install httpx${NC} -> Click ${BOLD}Restart${NC}."
+  echo ""
+  echo -e "${BOLD}[5] DirectAdmin / CyberPanel / Manual Nginx Config:${NC}"
+  echo -e "  ${DIM}location /miniapp/ {${NC}"
+  echo -e "  ${DIM}    proxy_pass http://127.0.0.1:8080/;${NC}"
+  echo -e "  ${DIM}    proxy_set_header Host \$host;${NC}"
+  echo -e "  ${DIM}    proxy_set_header X-Real-IP \$remote_addr;${NC}"
+  echo -e "  ${DIM}}${NC}"
+  echo -e "${BOLD}${BLUE}====================================================================${NC}"
 }
 
 full_install() {
@@ -395,6 +460,7 @@ full_install() {
   echo ""
   echo -e "${GREEN}${BOLD}StarArz installation completed!${NC}"
   echo -e "Type ${CYAN}${BOLD}stararz${NC} anytime to open the management menu."
+  echo -e "Type ${CYAN}${BOLD}stararz panel${NC} to see Mini App code paths & aaPanel / cPanel / Nginx settings."
   echo -e "${DIM}Tip: In @BotFather run /setprivacy -> Disable so StarArz replies automatically in groups.${NC}"
 }
 
@@ -405,6 +471,9 @@ update_stararz() {
   download_persian_fonts
   install_cli_shortcut
   systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
+  if systemctl is-enabled --quiet "${SERVICE_NAME}-miniapp" 2>/dev/null; then
+    systemctl restart "${SERVICE_NAME}-miniapp" 2>/dev/null || true
+  fi
   log_ok "StarArz updated to the latest GitHub commit."
 }
 
@@ -458,9 +527,10 @@ show_menu() {
     echo -e "   ${BOLD}8)${NC} Test Fast Pillow Poster Render (Benchmark)"
     echo -e "   ${BOLD}9)${NC} Uninstall StarArz Completely"
     echo -e "  ${BOLD}10)${NC} Toggle Telegram Mini App (ON / OFF)"
+    echo -e "  ${BOLD}11)${NC} Mini App Code Paths & Panel Guide (aaPanel / cPanel / Nginx)"
     echo -e "   ${BOLD}0)${NC} Exit"
     echo -e "${BLUE}------------------------------------------------------------${NC}"
-    read -rp "Select an option [0-10]: " choice
+    read -rp "Select an option [0-11]: " choice
 
     case "${choice}" in
       1) full_install ;;
@@ -473,8 +543,9 @@ show_menu() {
       8) test_poster_render ;;
       9) uninstall_stararz ;;
       10) set_miniapp_state toggle ;;
+      11) show_miniapp_panel_guide ;;
       0) echo "Goodbye!"; exit 0 ;;
-      *) log_warn "Invalid selection. Choose a number between 0 and 10." ;;
+      *) log_warn "Invalid selection. Choose a number between 0 and 11." ;;
     esac
 
     echo ""
@@ -482,7 +553,7 @@ show_menu() {
   done
 }
 
-# Support direct CLI arguments (e.g., stararz miniapp on | off | start | stop | restart | logs | update)
+# Support direct CLI arguments (e.g., stararz panel | stararz miniapp on | off | info)
 case "${1:-menu}" in
   install)   full_install ;;
   start)     require_root; start_service ;;
@@ -492,7 +563,14 @@ case "${1:-menu}" in
   logs)      journalctl -u "${SERVICE_NAME}" -f -n 50 --no-pager ;;
   update)    update_stararz ;;
   test)      test_poster_render ;;
-  miniapp)   set_miniapp_state "${2:-toggle}" ;;
+  panel)     show_miniapp_panel_guide ;;
+  miniapp)
+    if [[ "${2:-}" == "info" || "${2:-}" == "panel" ]]; then
+      show_miniapp_panel_guide
+    else
+      set_miniapp_state "${2:-toggle}"
+    fi
+    ;;
   uninstall) uninstall_stararz ;;
   menu|*)    show_menu ;;
 esac

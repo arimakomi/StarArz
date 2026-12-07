@@ -10,7 +10,7 @@ poster_generator.py — رندر فوق‌سریع پوستر قیمت لحظه�
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, Optional, Tuple
@@ -20,11 +20,14 @@ import jdatetime
 from bidi.algorithm import get_display
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, features
 
+from market_catalog import CurrencyPosterData
+
 PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 HAS_RAQM = bool(features.check("raqm"))
 
-DEFAULT_WIDTH = 1200
-DEFAULT_HEIGHT = 675
+# ابعاد بهینه HD برای ارسال فوق‌سریع در تلگرام (~35KB JPEG، قابل تغییر از .env)
+DEFAULT_WIDTH = int(os.environ.get("POSTER_WIDTH", "960"))
+DEFAULT_HEIGHT = int(os.environ.get("POSTER_HEIGHT", "540"))
 DEFAULT_CHANNEL_HANDLE = "@StarArzBot"
 POSTER_HEADER_TITLE = "نرخ لحظه‌ای بازار آزاد"
 DEFAULT_FONT_BOLD = "fonts/Vazirmatn-Bold.ttf"
@@ -33,21 +36,6 @@ DEFAULT_LOGO_PATH = "assets/stararz_logo.png"
 
 # کش لایه پایه آماده (پس‌زمینه + اسکریم + کادر + خط جداکننده + لوگوی شفاف)
 _BASE_TEMPLATE_CACHE: Dict[Tuple[str, int, int, str, bool, str], Tuple[Image.Image, int]] = {}
-
-
-@dataclass
-class CurrencyPosterData:
-    code: str
-    name_fa: str
-    name_en: str
-    price_toman: int
-    buy_toman: int
-    sell_toman: int
-    change_percent: float
-    high_24h: int
-    low_24h: int
-    unit_label_fa: str = "تومان"
-    accent_hex: str = "#34D399"
 
 
 def to_persian_digits(value: str | int | float) -> str:
@@ -447,8 +435,8 @@ def render_currency_poster(
         out_fmt = "PNG"
 
     if out_fmt == "JPEG":
-        # کدگذاری سریع Baseline JPEG بدون multi-pass optimize (۳ تا ۴ برابر سریع‌تر و کم‌حجم)
-        img.save(buffer, format="JPEG", quality=85, subsampling=1)
+        # کدگذاری سریع Baseline JPEG با حجم ~35-45KB برای آپلود آنی در گروه‌ها و پی‌وی تلگرام
+        img.save(buffer, format="JPEG", quality=80, subsampling=2)
     else:
         img.save(buffer, format="PNG", compress_level=1)
 
