@@ -49,6 +49,7 @@ export const STARARZ_LOGO_URL = '/src/assets/images/stararz_logo.png';
 
 export interface GroupBotSettings {
   enabledInGroups: boolean;
+  strictGroupMatching: boolean;
   replyToMessage: boolean;
   cooldownSeconds: number;
   includeMiniAppButton: boolean;
@@ -123,6 +124,7 @@ export const DEFAULT_POSTER_CONFIG: PosterConfig = {
 
 export const DEFAULT_GROUP_SETTINGS: GroupBotSettings = {
   enabledInGroups: true,
+  strictGroupMatching: true,
   replyToMessage: true,
   cooldownSeconds: 10,
   includeMiniAppButton: true,
@@ -172,7 +174,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 88400,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['یورو', 'يورو', 'eur', 'euro', 'اروپا'],
+    keywords: ['یورو', 'يورو', 'یورو اروپا', 'eur', 'euro'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -240,7 +242,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 58400,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['دلار کانادا', 'کانادا', 'cad'],
+    keywords: ['دلار کانادا', 'دلار كانادا', 'cad'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -257,7 +259,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 93000,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['فرانک', 'فرانک سوئیس', 'سوئیس', 'chf'],
+    keywords: ['فرانک', 'فرانک سوئیس', 'فرانک سوییس', 'chf'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -291,7 +293,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 53100,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['دلار استرالیا', 'استرالیا', 'aud'],
+    keywords: ['دلار استرالیا', 'دلار استراليا', 'aud'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -308,7 +310,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 540,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['ین', 'ین ژاپن', 'ژاپن', 'jpy', 'yen'],
+    keywords: ['ین ژاپن', 'ین', 'jpy', 'yen'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -325,7 +327,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 21750,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['ریال عربستان', 'عربستان', 'سعودی', 'sar'],
+    keywords: ['ریال عربستان', 'ریال سعودی', 'sar'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -342,7 +344,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 22400,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['ریال قطر', 'قطر', 'qar'],
+    keywords: ['ریال قطر', 'qar'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -359,7 +361,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 265800,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['دینار کویت', 'کویت', 'kwd'],
+    keywords: ['دینار کویت', 'kwd'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -376,7 +378,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 6210,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['دینار عراق', 'عراق', 'دینار', 'iqd'],
+    keywords: ['دینار عراق', 'دینار عراقی', 'دینار', 'iqd'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -393,7 +395,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 212200,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['ریال عمان', 'عمان', 'omr'],
+    keywords: ['ریال عمان', 'omr'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -410,7 +412,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 825,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['روبل', 'روبل روسیه', 'روسیه', 'rub'],
+    keywords: ['روبل', 'روبل روسیه', 'rub'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -427,7 +429,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 7560,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['کرون', 'کرون سوئد', 'سوئد', 'sek'],
+    keywords: ['کرون', 'کرون سوئد', 'کرون سوید', 'sek'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -444,7 +446,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 960,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['روپیه', 'روپیه هند', 'هند', 'inr'],
+    keywords: ['روپیه', 'روپیه هند', 'inr'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -461,7 +463,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 1170,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['افغانی', 'افغانستان', 'afn'],
+    keywords: ['افغانی', 'افغانی افغانستان', 'پول افغانستان', 'afn'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -478,7 +480,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 20950,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['درام', 'درام ارمنستان', 'ارمنستان', 'amd'],
+    keywords: ['درام ارمنستان', 'درام', 'amd'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -495,7 +497,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 29650,
     unitLabelFa: 'تومان',
     posterTheme: 'navy_eur',
-    keywords: ['لاری', 'لاری گرجستان', 'گرجستان', 'gel'],
+    keywords: ['لاری گرجستان', 'لاری', 'gel'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -512,7 +514,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 48100,
     unitLabelFa: 'تومان',
     posterTheme: 'slate_usd',
-    keywords: ['منات', 'منات آذربایجان', 'آذربایجان', 'azn'],
+    keywords: ['منات', 'منات آذربایجان', 'azn'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -529,7 +531,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 5720000,
     unitLabelFa: 'تومان / گرم',
     posterTheme: 'obsidian_gold',
-    keywords: ['طلا', 'طلا ۱۸', 'طلای ۱۸ عیار', 'طلا 18', 'گرم طلا', 'gold'],
+    keywords: ['طلا', 'طلای', 'طلا ۱۸', 'طلای ۱۸', 'طلای ۱۸ عیار', 'طلا 18', 'طلای 18', 'گرم طلا', 'gold'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -546,7 +548,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 7630000,
     unitLabelFa: 'تومان / گرم',
     posterTheme: 'obsidian_gold',
-    keywords: ['طلا ۲۴', 'طلا 24', 'طلای ۲۴ عیار', 'gold24'],
+    keywords: ['طلا ۲۴', 'طلا 24', 'طلای ۲۴', 'طلای 24', 'طلای ۲۴ عیار', 'gold24'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -563,7 +565,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 65500000,
     unitLabelFa: 'تومان',
     posterTheme: 'obsidian_gold',
-    keywords: ['سکه', 'سکه امامی', 'سکه تمام', 'امامی', 'coin'],
+    keywords: ['سکه', 'سکه امامی', 'سکه تمام', 'سکه بهار آزادی', 'coin'],
     updatedAt: '۱۴:۳۵',
   },
   {
@@ -682,7 +684,7 @@ export const INITIAL_CURRENCIES: CurrencyRate[] = [
     low24h: 498000,
     unitLabelFa: 'تومان',
     posterTheme: 'carbon_crypto',
-    keywords: ['تون', 'تون کوین', 'تون‌کوین', 'ton', 'toncoin'],
+    keywords: ['تون کوین', 'تون‌کوین', 'تونکوین', 'ارز تون', 'تون', 'ton', 'toncoin'],
     updatedAt: '۱۴:۳۵',
   },
   {

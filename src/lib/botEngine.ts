@@ -79,45 +79,359 @@ export function normalizePersianText(input: string): string {
     .trim();
 }
 
+export interface DetectCurrencyOptions {
+  isGroup?: boolean;
+  strictSentenceMatching?: boolean;
+}
+
+const MAX_GROUP_MESSAGE_CHARS = 140;
+const MAX_GROUP_MESSAGE_TOKENS = 18;
+
+const EXPLICIT_PRICE_INTENT_WORDS = new Set([
+  'قیمت',
+  'قیمتش',
+  'قیمتها',
+  'قیمتهای',
+  'نرخ',
+  'نرخش',
+  'نرخها',
+  'چنده',
+  'چندم',
+  'چقدره',
+  'چقدر',
+  'چندتومن',
+  'چندتومان',
+  'تومنه',
+  'تومانه',
+  'فی',
+  'مظنه',
+  'پوستر',
+  'بفرست',
+  'بده',
+  'بگو',
+  'بگید',
+  'بگین',
+  'استعلام',
+  'تابلو',
+  'price',
+  'rate',
+  'rates',
+  'quote',
+]);
+
+const CHAND_PRICE_FOLLOWERS = new Set([
+  'شده',
+  'شد',
+  'تومن',
+  'تومان',
+  'تومنه',
+  'تومانه',
+  'رسید',
+  'رسیده',
+  'رفت',
+  'رفته',
+  'است',
+  'هست',
+  'بود',
+  'میارزه',
+  'ارزش',
+]);
+
+const SAFE_QUERY_MODIFIER_WORDS = new Set([
+  ...EXPLICIT_PRICE_INTENT_WORDS,
+  'امروز',
+  'الان',
+  'الآن',
+  'فعلی',
+  'جدید',
+  'تازه',
+  'لحظه',
+  'ای',
+  'لطفا',
+  'ممنون',
+  'سلام',
+  'بچه',
+  'ها',
+  'دوستان',
+  'اقا',
+  'داداش',
+  'عزیز',
+  'تومان',
+  'تومن',
+  'ریال',
+  'ازاد',
+  'تهران',
+  'صرافی',
+  'ارز',
+  'واحد',
+  'چند',
+  'شده',
+  'شد',
+  'هست',
+  'است',
+  'today',
+  'now',
+  'please',
+  'pls',
+]);
+
+// Single-word keywords that collide with everyday Persian/English words in normal chat
+const AMBIGUOUS_SINGLE_KEYWORDS = new Set([
+  'درهم',
+  'درام',
+  'لاری',
+  'دوج',
+  'افغانی',
+  'انس',
+  'تون',
+  'ین',
+  'دینار',
+  'طلای',
+  'کرون',
+  'try',
+  'sol',
+  'ton',
+  'rub',
+  'gel',
+  'cad',
+  'aud',
+  'amd',
+  'sar',
+  'eth',
+  'coin',
+  'gold',
+]);
+
+// Ambiguous words that even when sent ALONE in a group should NOT trigger without price intent or uppercase ticker
+const GROUP_STANDALONE_RESTRICTED = new Set([
+  'تون',
+  'ین',
+  'طلای',
+  'درام',
+  'لاری',
+  'افغانی',
+  'انس',
+  'دوج',
+  'try',
+  'sol',
+  'ton',
+  'rub',
+  'gel',
+  'cad',
+  'aud',
+  'amd',
+  'sar',
+  'eth',
+  'coin',
+  'gold',
+]);
+
+function findTokenSubsequence(tokens: string[], phraseTokens: string[]): number {
+  if (phraseTokens.length === 0 || phraseTokens.length > tokens.length) {
+    return -1;
+  }
+  outer: for (let i = 0; i <= tokens.length - phraseTokens.length; i += 1) {
+    for (let j = 0; j < phraseTokens.length; j += 1) {
+      if (tokens[i + j] !== phraseTokens[j]) {
+        continue outer;
+      }
+    }
+    return i;
+  }
+  return -1;
+}
+
+function hasPriceInquiryIntent(
+  tokens: string[],
+  matchStart: number,
+  matchLen: number,
+  rawText: string,
+): boolean {
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (i >= matchStart && i < matchStart + matchLen) continue;
+    const tok = tokens[i];
+    if (EXPLICIT_PRICE_INTENT_WORDS.has(tok)) {
+      return true;
+    }
+  }
+
+  // Handle "چند" carefully: "دلار چند؟" / "طلا چند شده" = price inquiry,
+  // whereas "چند دلار داری؟" = quantity question (NOT price inquiry!)
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i] !== 'چند') continue;
+    const isAfterKeyword = i >= matchStart + matchLen;
+    const nextTok = tokens[i + 1] ?? '';
+    if (isAfterKeyword) {
+      return true;
+    }
+    if (CHAND_PRICE_FOLLOWERS.has(nextTok)) {
+      return true;
+    }
+  }
+
+  // Short question with '?' / '؟' + time marker (e.g., "دلار امروز؟")
+  if ((rawText.includes('؟') || rawText.includes('?')) && tokens.length <= matchLen + 2) {
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (i >= matchStart && i < matchStart + matchLen) continue;
+      if (tokens[i] === 'امروز' || tokens[i] === 'الان' || tokens[i] === 'الآن') {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function isExactUppercaseTicker(rawText: string, normKeyword: string): boolean {
+  if (!/^[a-z]{3,5}$/.test(normKeyword)) return false;
+  const trimmed = rawText.trim().replace(/^[?!.,؟،\s]+|[?!.,؟،\s]+$/g, '');
+  return trimmed === normKeyword.toUpperCase();
+}
+
 export function detectCurrencyFromMessage(
   rawText: string,
   currencies: CurrencyRate[],
   customKeywords: Record<string, string[]> = {},
+  options: DetectCurrencyOptions = {},
 ): KeywordMatchResult | null {
+  const isGroup = Boolean(options.isGroup);
+  const strictSentenceMatching = options.strictSentenceMatching ?? true;
+
+  if (!rawText || !rawText.trim()) {
+    return null;
+  }
+
+  // Skip URLs and long forwarded articles/paragraphs in group chats
+  if (isGroup && strictSentenceMatching) {
+    if (rawText.length > MAX_GROUP_MESSAGE_CHARS) {
+      return null;
+    }
+    if (/(https?:\/\/|t\.me\/|www\.)/i.test(rawText)) {
+      return null;
+    }
+  }
+
   const normalized = normalizePersianText(rawText);
   if (!normalized) {
     return null;
   }
 
-  // Sort candidate keywords by descending length so specific phrases
-  // ("دلار کانادا", "طلا 18") match before generic ones ("دلار", "طلا").
-  const candidates: Array<{ currency: CurrencyRate; keyword: string; normKeyword: string }> = [];
+  const msgTokens = normalized.split(' ').filter(Boolean);
+  if (msgTokens.length === 0) {
+    return null;
+  }
+  if (isGroup && strictSentenceMatching && msgTokens.length > MAX_GROUP_MESSAGE_TOKENS) {
+    return null;
+  }
+
+  // Sort candidate keywords by descending token count, then character length so specific phrases
+  // ("دلار کانادا", "طلای ۱۸ عیار") match before generic ones ("دلار", "طلا").
+  const candidates: Array<{
+    currency: CurrencyRate;
+    keyword: string;
+    normKeyword: string;
+    kwTokens: string[];
+    isCustom: boolean;
+  }> = [];
 
   for (const currency of currencies) {
-    const merged = [
-      ...currency.keywords,
-      ...(customKeywords[currency.code] ?? []),
-      currency.code,
-      currency.nameFa,
+    const customList = customKeywords[currency.code] ?? [];
+    const merged: Array<{ kw: string; isCustom: boolean }> = [
+      ...customList.map((kw) => ({ kw, isCustom: true })),
+      ...currency.keywords.map((kw) => ({ kw, isCustom: false })),
+      { kw: currency.code, isCustom: false },
+      { kw: currency.nameFa, isCustom: false },
     ];
 
-    for (const kw of merged) {
-      const normKeyword = normalizePersianText(kw);
-      if (normKeyword.length >= 2) {
-        candidates.push({ currency, keyword: kw, normKeyword });
+    for (const entry of merged) {
+      const normKeyword = normalizePersianText(entry.kw);
+      const kwTokens = normKeyword.split(' ').filter(Boolean);
+      if (normKeyword.length >= 2 && kwTokens.length > 0) {
+        candidates.push({
+          currency,
+          keyword: entry.kw,
+          normKeyword,
+          kwTokens,
+          isCustom: entry.isCustom,
+        });
       }
     }
   }
 
-  candidates.sort((a, b) => b.normKeyword.length - a.normKeyword.length);
+  candidates.sort(
+    (a, b) => b.kwTokens.length - a.kwTokens.length || b.normKeyword.length - a.normKeyword.length,
+  );
 
-  const paddedMessage = ` ${normalized} `;
   for (const item of candidates) {
-    if (
-      normalized === item.normKeyword ||
-      paddedMessage.includes(` ${item.normKeyword} `) ||
-      (item.normKeyword.length >= 3 && normalized.includes(item.normKeyword))
-    ) {
+    const matchStart = findTokenSubsequence(msgTokens, item.kwTokens);
+    if (matchStart === -1) {
+      continue;
+    }
+
+    const remainingTokens = [
+      ...msgTokens.slice(0, matchStart),
+      ...msgTokens.slice(matchStart + item.kwTokens.length),
+    ];
+
+    const isAmbiguousSingle =
+      !item.isCustom &&
+      item.kwTokens.length === 1 &&
+      AMBIGUOUS_SINGLE_KEYWORDS.has(item.normKeyword);
+
+    // Case 1: Message is literally just the currency keyword/phrase (no extra words)
+    if (remainingTokens.length === 0) {
+      if (
+        isGroup &&
+        strictSentenceMatching &&
+        !item.isCustom &&
+        item.kwTokens.length === 1 &&
+        GROUP_STANDALONE_RESTRICTED.has(item.normKeyword) &&
+        !isExactUppercaseTicker(rawText, item.normKeyword)
+      ) {
+        continue;
+      }
+      return {
+        currency: item.currency,
+        matchedKeyword: item.keyword,
+      };
+    }
+
+    // If strict sentence matching is disabled, whole-word match is enough
+    if (!strictSentenceMatching) {
+      return {
+        currency: item.currency,
+        matchedKeyword: item.keyword,
+      };
+    }
+
+    const hasIntent = hasPriceInquiryIntent(msgTokens, matchStart, item.kwTokens.length, rawText);
+
+    // Case 2: Ambiguous single word inside a multi-word sentence -> ALWAYS require explicit price intent
+    if (isAmbiguousSingle) {
+      if (hasIntent) {
+        return {
+          currency: item.currency,
+          matchedKeyword: item.keyword,
+        };
+      }
+      continue;
+    }
+
+    // Case 3: Unambiguous currency inside a multi-word sentence
+    // Require either explicit price intent OR all extra words being short polite/time query modifiers
+    // (while still excluding quantity phrases like "چند دلار" with no price follower)
+    if (hasIntent) {
+      return {
+        currency: item.currency,
+        matchedKeyword: item.keyword,
+      };
+    }
+
+    const onlySafeModifiers =
+      remainingTokens.length <= 3 &&
+      remainingTokens.every((tok) => SAFE_QUERY_MODIFIER_WORDS.has(tok) && tok !== 'چند');
+
+    if (onlySafeModifiers) {
       return {
         currency: item.currency,
         matchedKeyword: item.keyword,

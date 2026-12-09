@@ -257,7 +257,10 @@ async function startServer(): Promise<void> {
             reply_markup: { inline_keyboard: inlineRows },
           });
         } else {
-          const match = detectCurrencyFromMessage(text, cachedRates, DEFAULT_GROUP_SETTINGS.customKeywords);
+          const match = detectCurrencyFromMessage(text, cachedRates, DEFAULT_GROUP_SETTINGS.customKeywords, {
+            isGroup,
+            strictSentenceMatching: true,
+          });
           if (match) {
             const currency = match.currency;
             const caption = buildCurrencyCaption(currency, DEFAULT_POSTER_CONFIG, isGroup);

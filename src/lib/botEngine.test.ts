@@ -52,6 +52,69 @@ test('detectCurrencyFromMessage recognizes natural Persian group queries and pre
   assert.equal(noneMatch, null);
 });
 
+test('strict word and sentence matching blocks similar words, casual chatter, URLs, and quantity questions', () => {
+  const falsePositives = [
+    'ممنونتونم بچه‌ها حالتون چطوره؟',
+    'اطلاع نداری کی میاد؟',
+    'انگشتر طلایی قشنگی بود',
+    'انسان باید با شانس و تلاش موفق شه',
+    'عاشق الکترونیک و برنامه نویسی هستم',
+    'دیشب فیلم درام و دراماتیک دیدیم',
+    'اوضاع بازار خیلی درهم و برهم شده',
+    'دوستم هفته پیش رفت کانادا',
+    'با آقای امامی رفتیم بیرون',
+    'نیم ساعت دیگه میریم خونه',
+    'مهندس هندوانه خرید',
+    'چند دلار تو جیبت داری؟',
+    'دیروز ۱۰۰ دلار دادم بابت خرید کفش',
+    'مدال طلا بردیم بچه‌ها',
+    'خونه تون کجاست؟',
+    'please try again later my friend',
+    'this python button has a solution method',
+    'try',
+    'ton',
+    'https://example.com قیمت دلار امروز',
+  ];
+
+  for (const msg of falsePositives) {
+    assert.equal(
+      detectCurrencyFromMessage(msg, INITIAL_CURRENCIES, {}, { isGroup: true, strictSentenceMatching: true }),
+      null,
+      `Expected NO match for casual/similar text: "${msg}"`,
+    );
+  }
+
+  // Real currency inquiries MUST still match accurately in group mode
+  assert.equal(
+    detectCurrencyFromMessage('دلار', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'USD',
+  );
+  assert.equal(
+    detectCurrencyFromMessage('درهم', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'AED',
+  );
+  assert.equal(
+    detectCurrencyFromMessage('دلار چند شده؟', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'USD',
+  );
+  assert.equal(
+    detectCurrencyFromMessage('قیمت درهم امروز چنده؟', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'AED',
+  );
+  assert.equal(
+    detectCurrencyFromMessage('قیمت طلای امروز چنده؟', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'GOLD18',
+  );
+  assert.equal(
+    detectCurrencyFromMessage('قیمت تون چقدره؟', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'TON',
+  );
+  assert.equal(
+    detectCurrencyFromMessage('TRY', INITIAL_CURRENCIES, {}, { isGroup: true })?.currency.code,
+    'TRY',
+  );
+});
+
 test('checkGroupCooldown prevents spam within configured window and allows after expiry', () => {
   const map: Record<string, number> = { 'group-1:USD': 100_000 };
   const blocked = checkGroupCooldown('group-1', 'USD', 15, map, 108_000);

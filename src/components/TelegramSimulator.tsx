@@ -228,8 +228,11 @@ export const TelegramSimulator: React.FC<TelegramSimulatorProps> = ({
       return;
     }
 
-    // Detect currency keyword in natural Persian or English text
-    const match = detectCurrencyFromMessage(trimmed, currencies, groupSettings.customKeywords);
+    // Detect currency keyword in natural Persian or English text (strict word & sentence intent)
+    const match = detectCurrencyFromMessage(trimmed, currencies, groupSettings.customKeywords, {
+      isGroup,
+      strictSentenceMatching: groupSettings.strictGroupMatching,
+    });
 
     if (match) {
       if (isGroup) {

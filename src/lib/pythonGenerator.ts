@@ -340,6 +340,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -392,6 +393,7 @@ ADMIN_USER_IDS: Set[int] = {
 }
 GROUP_COOLDOWN_SECONDS = ${groupSettings.cooldownSeconds}
 GROUP_REPLY_TO_MESSAGE = ${groupSettings.replyToMessage ? 'True' : 'False'}
+STRICT_GROUP_MATCHING = ${groupSettings.strictGroupMatching ? 'True' : 'False'}
 MARKET_REFRESH_INTERVAL = int(os.environ.get("MARKET_REFRESH_INTERVAL", "60"))
 BOT_HANDLE = "@StarArzBot"  # به‌صورت خودکار هنگام اجرا از توکن (get_me) جایگزین می‌شود
 BOT_USERNAME = "StarArzBot"
@@ -437,23 +439,84 @@ def persist_mini_app_flag(enabled: bool) -> None:
         pass
 
 
+_NON_WORD_RE = re.compile(r"[^\\w\\s]+", flags=re.UNICODE)
+_URL_RE = re.compile(r"(https?://|t\\.me/|www\\.)", flags=re.IGNORECASE)
+_PRICE_INTENT_WORDS = {
+    "قیمت", "قیمتش", "نرخ", "نرخش", "چنده", "چقدره", "چقدر", "تومنه", "تومانه",
+    "فی", "مظنه", "پوستر", "بفرست", "بده", "بگو", "استعلام", "تابلو", "price", "rate",
+}
+_SAFE_MODIFIERS = _PRICE_INTENT_WORDS | {
+    "امروز", "الان", "فعلی", "جدید", "لحظه", "ای", "لطفا", "ممنون", "سلام",
+    "بچه", "ها", "دوستان", "اقا", "داداش", "تومان", "تومن", "ازاد", "صرافی", "ارز", "چند", "شده",
+}
+_AMBIGUOUS_SINGLE = {
+    "درهم", "درام", "لاری", "دوج", "افغانی", "انس", "تون", "ین", "دینار", "طلای", "کرون",
+    "try", "sol", "ton", "rub", "gel", "cad", "aud", "amd", "sar", "eth", "coin", "gold",
+}
+
+
 def normalize_fa(text: str) -> str:
     trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-    return text.lower().translate(trans).replace("ي", "ی").replace("ك", "ک").replace("\\u200c", " ").strip()
+    cleaned = (
+        text.lower()
+        .translate(trans)
+        .replace("ي", "ی")
+        .replace("ك", "ک")
+        .replace("ة", "ه")
+        .replace("أ", "ا")
+        .replace("إ", "ا")
+        .replace("آ", "ا")
+        .replace("\\u200c", " ")
+        .replace("_", " ")
+    )
+    return " ".join(_NON_WORD_RE.sub(" ", cleaned).split())
 
 
-def detect_currency_code(text: str) -> Optional[str]:
+def detect_currency_code(text: str, is_group: bool = False, strict: bool = STRICT_GROUP_MATCHING) -> Optional[str]:
+    if not text or not text.strip():
+        return None
+    if is_group and strict and (len(text) > 140 or _URL_RE.search(text)):
+        return None
     norm = normalize_fa(text)
-    matches = []
+    tokens = norm.split()
+    if not tokens or (is_group and strict and len(tokens) > 18):
+        return None
+
+    candidates = []
     for code, keywords in CURRENCY_KEYWORDS.items():
         for kw in keywords + [code, MARKET_DATA[code].name_fa]:
             nkw = normalize_fa(kw)
-            if len(nkw) >= 2 and (norm == nkw or f" {nkw} " in f" {norm} " or (len(nkw) >= 3 and nkw in norm)):
-                matches.append((len(nkw), code))
-    if not matches:
-        return None
-    matches.sort(reverse=True)
-    return matches[0][1]
+            kw_toks = tuple(nkw.split())
+            if len(nkw) >= 2 and kw_toks:
+                candidates.append((len(kw_toks), len(nkw), code, nkw, kw_toks))
+    candidates.sort(reverse=True)
+
+    for kw_len, _clen, code, nkw, kw_toks in candidates:
+        match_start = -1
+        for i in range(len(tokens) - kw_len + 1):
+            if tuple(tokens[i : i + kw_len]) == kw_toks:
+                match_start = i
+                break
+        if match_start == -1:
+            continue
+        remaining = tokens[:match_start] + tokens[match_start + kw_len :]
+        if not remaining:
+            if is_group and strict and kw_len == 1 and nkw in _AMBIGUOUS_SINGLE and text.strip() != nkw.upper():
+                continue
+            return code
+        if not strict:
+            return code
+        has_intent = any(t in _PRICE_INTENT_WORDS for t in remaining) or any(
+            tokens[i] == "چند" and (i >= match_start + kw_len or (i + 1 < len(tokens) and tokens[i + 1] in ("شده", "تومن", "تومان")))
+            for i in range(len(tokens))
+        )
+        if kw_len == 1 and nkw in _AMBIGUOUS_SINGLE:
+            if has_intent:
+                return code
+            continue
+        if has_intent or (len(remaining) <= 3 and all(t in _SAFE_MODIFIERS and t != "چند" for t in remaining)):
+            return code
+    return None
 
 
 def currency_inline_keyboard(data: CurrencyPosterData, is_group: bool = False) -> InlineKeyboardMarkup:
@@ -694,7 +757,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if not update.effective_message or not update.effective_message.text or not update.effective_chat:
         return
     is_group = update.effective_chat.type in ("group", "supergroup")
-    code = detect_currency_code(update.effective_message.text)
+    code = detect_currency_code(update.effective_message.text, is_group=is_group)
     if not code:
         return
     if is_group:

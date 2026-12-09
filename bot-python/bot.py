@@ -14,9 +14,10 @@ import io
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from dotenv import load_dotenv
@@ -96,6 +97,7 @@ def _parse_admin_ids() -> Set[int]:
 
 
 ADMIN_USER_IDS = _parse_admin_ids()
+STRICT_GROUP_MATCHING = _parse_bool_env("STRICT_GROUP_MATCHING", default=True)
 BOT_HANDLE = CUSTOM_HANDLE_OVERRIDE or "@StarArzBot"
 BOT_USERNAME = BOT_HANDLE.lstrip("@")
 BOT_DISPLAY_NAME = "StarArz"
@@ -162,39 +164,194 @@ _telegram_file_id_cache: Dict[tuple[str, int, str, int], tuple[float, str]] = {}
 _bg_refresh_task: Optional[asyncio.Task] = None
 
 
+_NON_WORD_RE = re.compile(r"[^\w\s]+", flags=re.UNICODE)
+_URL_RE = re.compile(r"(https?://|t\.me/|www\.)", flags=re.IGNORECASE)
+_ASCII_TICKER_RE = re.compile(r"^[a-z]{3,5}$")
+
+MAX_GROUP_MESSAGE_CHARS = 140
+MAX_GROUP_MESSAGE_TOKENS = 18
+
+EXPLICIT_PRICE_INTENT_WORDS: Set[str] = {
+    "قیمت", "قیمتش", "قیمتها", "قیمتهای",
+    "نرخ", "نرخش", "نرخها",
+    "چنده", "چندم", "چقدره", "چقدر", "چندتومن", "چندتومان",
+    "تومنه", "تومانه", "فی", "مظنه",
+    "پوستر", "بفرست", "بده", "بگو", "بگید", "بگین", "استعلام", "تابلو",
+    "price", "rate", "rates", "quote",
+}
+
+CHAND_PRICE_FOLLOWERS: Set[str] = {
+    "شده", "شد", "تومن", "تومان", "تومنه", "تومانه",
+    "رسید", "رسیده", "رفت", "رفته", "است", "هست", "بود", "میارزه", "ارزش",
+}
+
+SAFE_QUERY_MODIFIER_WORDS: Set[str] = EXPLICIT_PRICE_INTENT_WORDS | {
+    "امروز", "الان", "الآن", "فعلی", "جدید", "تازه", "لحظه", "ای",
+    "لطفا", "ممنون", "سلام", "بچه", "ها", "دوستان", "اقا", "داداش", "عزیز",
+    "تومان", "تومن", "ریال", "ازاد", "تهران", "صرافی", "ارز", "واحد",
+    "چند", "شده", "شد", "هست", "است", "today", "now", "please", "pls",
+}
+
+AMBIGUOUS_SINGLE_KEYWORDS: Set[str] = {
+    "درهم", "درام", "لاری", "دوج", "افغانی", "انس", "تون", "ین", "دینار", "طلای", "کرون",
+    "try", "sol", "ton", "rub", "gel", "cad", "aud", "amd", "sar", "eth", "coin", "gold",
+}
+
+GROUP_STANDALONE_RESTRICTED: Set[str] = {
+    "تون", "ین", "طلای", "درام", "لاری", "افغانی", "انس", "دوج",
+    "try", "sol", "ton", "rub", "gel", "cad", "aud", "amd", "sar", "eth", "coin", "gold",
+}
+
+_PERSIAN_DIGIT_TRANS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
 def normalize_fa(text: str) -> str:
-    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-    return (
+    cleaned = (
         text.lower()
-        .translate(trans)
+        .translate(_PERSIAN_DIGIT_TRANS)
         .replace("ي", "ی")
         .replace("ك", "ک")
+        .replace("ة", "ه")
         .replace("أ", "ا")
         .replace("إ", "ا")
         .replace("آ", "ا")
         .replace("\u200c", " ")
-        .strip()
+        .replace("_", " ")
     )
+    cleaned = _NON_WORD_RE.sub(" ", cleaned)
+    return " ".join(cleaned.split())
 
 
-def detect_currency_code(text: str) -> Optional[str]:
+def _build_sorted_keyword_candidates() -> List[Tuple[int, int, str, str, Tuple[str, ...]]]:
+    candidates: List[Tuple[int, int, str, str, Tuple[str, ...]]] = []
+    seen: Set[Tuple[str, Tuple[str, ...]]] = set()
+    for code, keywords in CURRENCY_KEYWORDS.items():
+        all_kws = list(keywords) + [code, MARKET_DATA[code].name_fa]
+        for kw in all_kws:
+            nkw = normalize_fa(kw)
+            kw_tokens = tuple(nkw.split())
+            if len(nkw) < 2 or not kw_tokens:
+                continue
+            dedup = (code, kw_tokens)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            candidates.append((len(kw_tokens), len(nkw), code, nkw, kw_tokens))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates
+
+
+_KEYWORD_CANDIDATES = _build_sorted_keyword_candidates()
+
+
+def _find_token_subsequence(tokens: List[str], phrase_tokens: Tuple[str, ...]) -> int:
+    plen = len(phrase_tokens)
+    tlen = len(tokens)
+    if plen == 0 or plen > tlen:
+        return -1
+    for i in range(tlen - plen + 1):
+        if tuple(tokens[i : i + plen]) == phrase_tokens:
+            return i
+    return -1
+
+
+def _has_price_inquiry_intent(tokens: List[str], match_start: int, match_len: int, raw_text: str) -> bool:
+    for i, tok in enumerate(tokens):
+        if match_start <= i < match_start + match_len:
+            continue
+        if tok in EXPLICIT_PRICE_INTENT_WORDS:
+            return True
+
+    for i, tok in enumerate(tokens):
+        if tok != "چند":
+            continue
+        if i >= match_start + match_len:
+            return True
+        if i + 1 < len(tokens) and tokens[i + 1] in CHAND_PRICE_FOLLOWERS:
+            return True
+
+    if ("؟" in raw_text or "?" in raw_text) and len(tokens) <= match_len + 2:
+        for i, tok in enumerate(tokens):
+            if match_start <= i < match_start + match_len:
+                continue
+            if tok in ("امروز", "الان", "الآن"):
+                return True
+
+    return False
+
+
+def _is_exact_uppercase_ticker(raw_text: str, norm_kw: str) -> bool:
+    if not _ASCII_TICKER_RE.match(norm_kw):
+        return False
+    stripped = raw_text.strip().strip("?!.,؟، ")
+    return stripped == norm_kw.upper()
+
+
+def detect_currency_code(text: str, is_group: bool = False, strict: Optional[bool] = None) -> Optional[str]:
+    """
+    تشخیص دقیق و بدون خطای نام ارز بر اساس مرز کامل کلمه (بدون تطبیق زیررشته)
+    و تحلیل قصد استعلام قیمت در جملات گروهی تا کلمات مشابه (مثل ممنونتون، اطلاع، انسان، دراماتیک، try) پاسخ اشتباه ندهند.
+    """
+    if not text or not text.strip():
+        return None
+
+    use_strict = STRICT_GROUP_MATCHING if strict is None else strict
+    if is_group and use_strict:
+        if len(text) > MAX_GROUP_MESSAGE_CHARS:
+            return None
+        if _URL_RE.search(text):
+            return None
+
     norm = normalize_fa(text)
     if not norm:
         return None
-    matches: List[tuple[int, str]] = []
-    padded = f" {norm} "
-    for code, keywords in CURRENCY_KEYWORDS.items():
-        all_kws = keywords + [code, MARKET_DATA[code].name_fa]
-        for kw in all_kws:
-            nkw = normalize_fa(kw)
-            if len(nkw) < 2:
-                continue
-            if norm == nkw or f" {nkw} " in padded or (len(nkw) >= 3 and nkw in norm):
-                matches.append((len(nkw), code))
-    if not matches:
+
+    msg_tokens = norm.split()
+    if not msg_tokens:
         return None
-    matches.sort(reverse=True)
-    return matches[0][1]
+    if is_group and use_strict and len(msg_tokens) > MAX_GROUP_MESSAGE_TOKENS:
+        return None
+
+    for _tok_cnt, _char_len, code, nkw, kw_tokens in _KEYWORD_CANDIDATES:
+        match_start = _find_token_subsequence(msg_tokens, kw_tokens)
+        if match_start == -1:
+            continue
+
+        kw_len = len(kw_tokens)
+        remaining = msg_tokens[:match_start] + msg_tokens[match_start + kw_len :]
+        is_ambiguous_single = kw_len == 1 and nkw in AMBIGUOUS_SINGLE_KEYWORDS
+
+        # حالت ۱: پیام دقیقاً خود نام یا نماد ارز است
+        if not remaining:
+            if (
+                is_group
+                and use_strict
+                and kw_len == 1
+                and nkw in GROUP_STANDALONE_RESTRICTED
+                and not _is_exact_uppercase_ticker(text, nkw)
+            ):
+                continue
+            return code
+
+        if not use_strict:
+            return code
+
+        has_intent = _has_price_inquiry_intent(msg_tokens, match_start, kw_len, text)
+
+        # حالت ۲: کلمه تک‌واژه‌ای دوپهلو داخل جمله -> فقط در صورت وجود قصد صریح قیمت/نرخ
+        if is_ambiguous_single:
+            if has_intent:
+                return code
+            continue
+
+        # حالت ۳: ارز مشخص داخل جمله -> نیازمند قصد قیمت یا صرفاً کلمات کوتاه زمانی/محترمانه
+        if has_intent:
+            return code
+
+        if len(remaining) <= 3 and all(tok in SAFE_QUERY_MODIFIER_WORDS and tok != "چند" for tok in remaining):
+            return code
+
+    return None
 
 
 def resolve_base_poster(code: str) -> Optional[Path]:
@@ -570,7 +727,7 @@ async def arz_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     is_group = update.effective_chat.type in ("group", "supergroup")
     query_text = " ".join(context.args).strip() if context.args else "USD"
-    code = detect_currency_code(query_text) or "USD"
+    code = detect_currency_code(query_text, is_group=False, strict=False) or "USD"
     await send_currency_poster(update, context, code, is_group=is_group)
 
 
@@ -694,7 +851,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             )
             return
 
-    code = detect_currency_code(text)
+    code = detect_currency_code(text, is_group=is_group)
     if not code:
         return
 

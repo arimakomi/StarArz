@@ -272,6 +272,11 @@ export const RatesAndRulesPanel: React.FC<RatesAndRulesPanelProps> = ({
               desc: 'تشخیص خودکار نام ارز در پیام‌های گروه و ارسال پوستر',
             },
             {
+              key: 'strictGroupMatching' as const,
+              label: 'حساسیت دقیق به کلمات و جملات (ضدپاسخ اشتباه)',
+              desc: 'فقط کلمات مستقل یا جملات با قصد قیمت‌گیری پاسخ می‌گیرند و کلمات مشابه (مثل ممنونتون، اطلاع، انسان، try) نادیده گرفته می‌شوند',
+            },
+            {
               key: 'replyToMessage' as const,
               label: 'ریپلای مستقیم روی پیام کاربر',
               desc: 'پوستر و نرخ دقیقاً در پاسخ به پیام درخواست‌کننده ارسال شود',
